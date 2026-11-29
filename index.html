@@ -670,6 +670,7 @@ function openNewOrder() {
   let baseline = JSON.stringify(loadDraft());
   const modal = openModal({ title: 'New order', size: 'order', beforeClose: () => {
     if (S.savingOrder) return false;
+    if ($('#o-receipt', modal.body).files.length) return confirmBox('Close this order?', 'The draft will be kept. Select the receipt image again when you reopen it.', 'Keep draft and close');
     if (JSON.stringify(S.draft) === baseline) return true;
     return confirmBox('Close this order?', 'Your unsaved draft will be available the next time you open New Order.', 'Keep draft and close');
   } });
@@ -730,6 +731,7 @@ function viewOrder(v, modal, resetBaseline) {
             <div id="pay-meth-w"><label class="label" for="o-meth">Method</label>
               <select id="o-meth" class="input"><option value="">Choose…</option>${methods.map(m => `<option ${m === d.payMethod ? 'selected' : ''}>${h(m)}</option>`).join('')}</select></div>
           </div>
+          ${receiptField('o')}
           <div id="totals" class="rounded-lg bg-slate-50 p-3 text-sm"></div>
 
         </div>
@@ -755,7 +757,7 @@ function viewOrder(v, modal, resetBaseline) {
   $('#o-meth', v).onchange = e => { d.payMethod = e.target.value; saveDraft(); renderDraftPreview(); };
   $$('[data-pay]', v).forEach(b => b.onclick = () => { d.payType = b.dataset.pay; saveDraft(); renderPay(); renderTotals(); });
   $('#o-clear', v).onclick = async () => {
-    if (d.items.length && !(await confirmBox('Clear this order?', 'The items and miner details you entered will be removed.', 'Clear', true))) return;
+    if ((d.items.length || $('#o-receipt', v).files.length) && !(await confirmBox('Clear this order?', 'The draft and selected receipt will be cleared.', 'Clear', true))) return;
     S.draft = newDraft(); LS.del(draftKey()); resetBaseline(); viewOrder(v, modal, resetBaseline);
   };
   $('#o-refresh', v).onclick = e => busy(e.currentTarget, Api.authed('listProducts').then(p => { S.products = p; renderPickList(); renderCart(); toast('Stock refreshed'); }).catch(showErr));
@@ -770,6 +772,62 @@ function renderPay() {
   $('#pay-fields').classList.toggle('hidden', d.payType === 'unpaid');
   $('#pay-amt-w').classList.toggle('hidden', d.payType !== 'partial');
   $('#pay-meth-w').classList.toggle('col-span-2', d.payType === 'full');
+  $('#o-receipt-field').classList.toggle('hidden', d.payType === 'unpaid');
+}
+
+function receiptField(prefix, hasReceipt = false) {
+  return `<div id="${prefix}-receipt-field" class="hidden rounded-lg border border-slate-200 bg-slate-50 p-3">
+    <label for="${prefix}-receipt" class="label">Upload Payment Receipt</label>
+    <input id="${prefix}-receipt" type="file" accept="image/png,image/jpeg,image/webp" class="block w-full text-sm">
+    <p class="mt-1 text-xs text-slate-600">Optional. PNG, JPEG or WebP, up to 4 MB.${hasReceipt ? ' A new image replaces the saved receipt.' : ''}</p>
+    ${hasReceipt ? '<button type="button" class="btn btn-secondary btn-sm mt-2" data-receipt-preview>Preview Receipt</button>' : ''}
+  </div>`;
+}
+
+function readReceipt(input) {
+  const file = input.files[0];
+  if (!file) return Promise.resolve('');
+  if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || !file.size || file.size > 4 * 1024 * 1024) {
+    input.focus();
+    return Promise.reject(new Error('Choose a PNG, JPEG or WebP receipt image up to 4 MB.'));
+  }
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error('The selected receipt could not be read. Select the image again.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function saveWithReceipt(input, include, action, args, payload) {
+  return (include ? readReceipt(input) : Promise.resolve('')).then(image => {
+    if (image) payload.receipt = image;
+    return Api.authed(action, ...args, payload);
+  });
+}
+
+function previewReceipt(orderId) {
+  const m = openModal({ title: 'Payment receipt', size: 'xl',
+    body: '<div class="overflow-auto rounded-lg bg-slate-100 p-3" data-receipt-image><p role="status" class="p-4 text-center text-sm text-slate-600">Loading receipt…</p></div>',
+    footer: '<button type="button" class="btn btn-secondary hidden" data-zoom aria-pressed="false">Actual size</button><button type="button" class="btn btn-primary" data-close>Close</button>' });
+  $('[data-close]', m.el).onclick = () => m.close();
+  const box = $('[data-receipt-image]', m.body), zoom = $('[data-zoom]', m.el);
+  Api.authed('paymentReceipt', orderId).then(data => {
+    if (!m.el.isConnected) return;
+    if (!/^data:image\/(png|jpeg|webp);base64,/.test(data)) throw new Error('This payment receipt cannot be previewed.');
+    const img = document.createElement('img');
+    img.alt = 'Payment receipt screenshot';
+    img.className = 'mx-auto max-h-[70dvh] max-w-full object-contain';
+    img.src = data;
+    box.replaceChildren(img);
+    zoom.classList.remove('hidden');
+    zoom.onclick = () => {
+      const full = zoom.getAttribute('aria-pressed') !== 'true';
+      zoom.setAttribute('aria-pressed', String(full));
+      zoom.textContent = full ? 'Fit to window' : 'Actual size';
+      img.className = full ? 'max-w-none' : 'mx-auto max-h-[70dvh] max-w-full object-contain';
+    };
+  }).catch(e => { box.textContent = e.message; });
 }
 function renderPickList() {
   const box = $('#pick-list'); if (!box) return;
@@ -791,7 +849,7 @@ function renderPickList() {
       </span>
       <span class="text-right">
         <span class="block text-sm font-semibold">${money(p.price)}</span>
-        <span class="block text-xs ${p.stock <= 2 ? 'text-amber-600 font-semibold' : 'text-slate-500'}">${p.stock} left</span>
+        <span class="block text-xs ${isLowStock(p) ? 'text-amber-700 font-semibold' : 'text-slate-500'}">${p.stock} left</span>
       </span>
       <span class="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-brand-500 text-lg font-bold text-white">+</span>
     </button>`).join('') + (shown.length > 80 ? `<p class="py-2 text-center text-xs text-slate-500">Showing 80 of ${shown.length}. Type to narrow the list.</p>` : '');
@@ -867,7 +925,7 @@ function saveOrder(btn, print, modal) {
   };
   S.savingOrder = true;
   $$('#o-save, #o-save-only').forEach(b => { b.disabled = true; });
-  busy(btn, Api.authed('createOrder', payload).then(res => {
+  busy(btn, saveWithReceipt($('#o-receipt', modal.body), d.payType !== 'unpaid', 'createOrder', [], payload).then(res => {
     S.products = res.products; S.draft = null; LS.del(draftKey()); S.orders = null; S.fin = null;
     modal.close();
     if (S.view === 'orders') { renderOrderList(); loadOrders(); loadOverdueAlert(); }
@@ -1110,6 +1168,7 @@ function viewOrders(v) {
     <button type="button" id="new-order" class="btn btn-primary w-full sm:w-auto" data-w>+ New Order</button>
   </div>
   <div id="o-alert"></div>
+  <div id="low-stock-alert"></div>
   <div class="card mb-4 p-4">
     <form id="of" class="grid grid-cols-2 gap-3 md:grid-cols-4 md:items-end">
       <div><label class="label" for="of-from">From</label><input id="of-from" type="date" class="input" value="${h(f.from)}"></div>
@@ -1128,7 +1187,7 @@ function viewOrders(v) {
   $('#of-all', v).onclick = e => { Object.assign(f, { from: '', to: '' }); $('#of-from').value = ''; $('#of-to').value = ''; busy(e.currentTarget, loadOrders()); };
   $('#o-tiles', v).onclick = e => { const t = e.target.closest('[data-tile]'); if (t) { f.tile = t.dataset.tile; renderOrderList(); } };
   $('#new-order', v).onclick = openNewOrder;
-  loadOrders(); loadOverdueAlert();
+  renderLowStockAlert(); loadOrders(); loadOverdueAlert();
 }
 function loadOrders() {
   const f = S.ordersFilter;
@@ -1150,6 +1209,7 @@ function renderOrderTiles() {
 }
 function renderOrderList() {
   const box = $('#o-list'); if (!box) return;
+  renderLowStockAlert();
   renderOrderTiles();
   let tile = ORDER_TILES.find(t => t[0] === (S.ordersFilter.tile || 'all')) || ORDER_TILES[0];
   if (tile[0] === 'overdue' && !overdueLimit()) tile = ORDER_TILES[0];
@@ -1157,6 +1217,8 @@ function renderOrderList() {
   const what = tile[0] === 'overdue' ? `overdue (more than ${plural(overdueLimit(), 'day')} unpaid)` : tile[0] === 'shipping' ? 'with a shipping fee' : tile[1].toLowerCase();
   if (!rows.length) { box.innerHTML = `<div class="p-8 text-center text-sm text-slate-500">${(S.orders || []).length ? `No orders ${what} in this period.` : 'No orders in this period.'}</div>`; return; }
   box.onclick = e => {
+    const receipt = e.target.closest('[data-order-receipt]');
+    if (receipt) return previewReceipt(receipt.dataset.orderReceipt);
     const details = e.target.closest('[data-order-details]');
     if (details) return openOrder(details.dataset.orderDetails);
     if (e.target.closest('select, option, button, a, input')) return;
@@ -1179,7 +1241,8 @@ function renderOrderList() {
       <td class="td"><div class="font-medium">${h(o.minerName)}</div><div class="text-xs text-slate-500">${h(o.phone)}</div></td>
       <td class="td text-right">${o.itemCount}</td><td class="td text-right">${money(o.total)}</td><td class="td text-right">${money(o.amountPaid)}</td>
       <td class="td text-right font-semibold ${o.balance > 0 && o.orderStatus !== 'Cancelled' ? 'text-rose-700' : ''}">${money(o.balance)}</td>
-      <td class="td whitespace-nowrap">${payBadge(o)}${late ? ` <span class="badge bg-rose-600 text-white" title="Created ${late} days ago">Overdue · ${late} d</span>` : ''}</td><td class="td">${fulfillmentControl(o)}</td></tr>`; }).join('')}</tbody>
+      <td class="td whitespace-nowrap">${payBadge(o)}${late ? ` <span class="badge bg-rose-600 text-white" title="Created ${late} days ago">Overdue · ${late} d</span>` : ''}
+        ${o.receiptUrl ? `<button type="button" class="mt-1 block text-xs font-semibold text-brand-700 hover:underline" data-order-receipt="${h(o.orderId)}" aria-label="Preview receipt for ${h(o.invoiceNo)}">Preview Receipt</button>` : ''}</td><td class="td">${fulfillmentControl(o)}</td></tr>`; }).join('')}</tbody>
     <tfoot class="bg-slate-50 text-sm font-semibold"><tr><td class="td" colspan="4">${tile[0] === 'Cancelled' ? plural(rows.length, 'cancelled order') : plural(active.length, tile[0] === 'all' ? 'active order' : tile[1].toLowerCase() + ' order')}</td>
       <td class="td text-right">${money(sum('total'))}</td><td class="td text-right">${money(sum('amountPaid'))}</td><td class="td text-right">${money(sum('balance'))}</td><td colspan="2"></td></tr></tfoot>
   </table></div>`;
@@ -1249,7 +1312,8 @@ function drawOrder(m, b) {
   const o = b.order, methods = list(S.settings.paymentMethods || 'Cash, GCash, Bank Transfer, COD, Other'), open = o.orderStatus !== 'Cancelled' && o.balance > 0;
   $('.m-title', m.el).textContent = `Order ${o.invoiceNo}`;
   m.body.innerHTML = `
-    <div class="mb-4 flex flex-wrap items-center gap-2">${payBadge(o)}<span class="text-sm text-slate-500">${fmtDate(o.orderDate)} · ${h(o.orderId)}</span></div>
+    <div class="mb-4 flex flex-wrap items-center gap-2">${payBadge(o)}<span class="text-sm text-slate-500">${fmtDate(o.orderDate)} · ${h(o.orderId)}</span>
+      ${o.receiptUrl ? '<button type="button" class="btn btn-secondary btn-sm ml-auto" data-receipt-preview>Preview Receipt</button>' : ''}</div>
     <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
       <div class="rounded-lg bg-slate-50 p-3 text-sm">
         <div class="label">Miner</div><div class="font-semibold">${h(o.minerName)}</div>
@@ -1293,6 +1357,8 @@ function drawOrder(m, b) {
     <button class="btn btn-secondary" data-close>Close</button><button class="btn btn-primary" data-inv>Print invoice</button>`);
   $('[data-close]', m.el).onclick = () => m.close();
   $('[data-inv]', m.el).onclick = () => openInvoice(b);
+  const receipt = $('[data-receipt-preview]', m.el);
+  if (receipt) receipt.onclick = () => previewReceipt(o.orderId);
   const eb = $('[data-edit]', m.el);
   if (eb) eb.onclick = () => busy(eb, Api.authed('listProducts').then(p => { S.products = p; orderEditor(m, b); }).catch(showErr));
   const pf = $('#pay-f', m.el);
@@ -1332,7 +1398,7 @@ function orderEditor(parent, b) {
   const mi = (k, label, type = 'text', ph = '') => `<div><label class="label" for="oe-${k}">${label}</label><input id="oe-${k}" data-mi="${k}" type="${type}" class="input" value="${h(ed.miner[k])}" placeholder="${h(ph)}"></div>`;
   const initial = JSON.stringify(ed);
   const m = openModal({ title: `Edit order ${o.invoiceNo}`, size: 'order',
-    beforeClose: () => !savingEdit && (JSON.stringify({ ...ed, q: '' }) === initial || confirmBox('Discard order edits?', 'Your changes to this order will be lost.', 'Discard changes')),
+    beforeClose: () => !savingEdit && ((!$('#oe-receipt', m.body).files.length && JSON.stringify({ ...ed, q: '' }) === initial) || confirmBox('Discard order edits?', 'Your changes to this order will be lost.', 'Discard changes')),
     body: `<div class="grid grid-cols-1 gap-5 lg:grid-cols-5">
       <section class="space-y-3 lg:col-span-3">
         <div class="text-sm font-semibold">Items</div>
@@ -1353,23 +1419,28 @@ function orderEditor(parent, b) {
           <div><label class="label" for="oe-ship">Shipping fee</label><input id="oe-ship" type="number" min="0" step="0.01" class="input" value="${h(ed.shippingFee)}" placeholder="0.00"></div>
         </div>
         <div><label class="label" for="oe-remarks">Invoice remarks</label><textarea id="oe-remarks" class="input" maxlength="1000" rows="2">${h(ed.invoiceRemarks)}</textarea></div>
-        <div><span class="label">Amount paid</span>
-          <div class="flex flex-wrap rounded-lg bg-slate-100 p-1" id="oe-pay">${[['keep', 'Keep ' + money(o.amountPaid)], ['unpaid', 'Unpaid'], ['partial', 'Partial'], ['full', 'Full']].map(([k, l]) => `<button type="button" class="seg" data-pay="${k}">${l}</button>`).join('')}</div></div>
+        <div><span class="label">Payment status</span>
+          <div class="flex flex-wrap rounded-lg bg-slate-100 p-1" id="oe-pay">${[['keep', 'Keep ' + money(o.amountPaid)], ['unpaid', 'Unpaid'], ['partial', 'Down payment'], ['full', 'Full payment']].map(([k, l]) => `<button type="button" class="seg" data-pay="${k}">${l}</button>`).join('')}</div></div>
         <div class="grid grid-cols-2 gap-3">
           <div id="oe-amt-w"><label class="label" for="oe-amt">Total paid so far</label><input id="oe-amt" type="number" min="0" step="0.01" class="input" value="${h(ed.amountPaid)}"></div>
           <div id="oe-meth-w"><label class="label" for="oe-meth">Extra money paid with</label><select id="oe-meth" class="input"><option value="">Choose…</option>${methods.map(x => `<option>${h(x)}</option>`).join('')}</select></div>
         </div>
+        ${receiptField('oe', !!o.receiptUrl)}
         <div id="oe-tot" class="rounded-lg bg-slate-50 p-3 text-sm"></div>
         <div class="card overflow-hidden">${invoicePreviewCard('oe-prev')}</div>
       </section>
     </div>`,
     footer: '<button class="btn btn-secondary" data-close>Cancel</button><button class="btn btn-primary" data-save data-busy="Saving…" data-w>Save changes</button>' });
   const body = m.body;
+  const receipt = $('[data-receipt-preview]', body);
+  if (receipt) receipt.onclick = () => previewReceipt(o.orderId);
+  const canAttachReceipt = () => ed.pay === 'partial' || ed.pay === 'full' || (ed.pay === 'keep' && o.amountPaid > 0);
   const drawTotals = () => {
     const t = calc();
     $$('[data-pay]', body).forEach(x => x.classList.toggle('active', x.dataset.pay === ed.pay));
     $('#oe-amt-w', body).classList.toggle('hidden', ed.pay !== 'partial');
     $('#oe-meth-w', body).classList.toggle('hidden', !(t.delta > 0));
+    $('#oe-receipt-field', body).classList.toggle('hidden', !canAttachReceipt());
     $('#oe-tot', body).innerHTML = `
       <div class="flex justify-between"><span class="text-slate-500">Subtotal</span><span>${money(t.subtotal)}</span></div>
       ${t.discount ? `<div class="flex justify-between"><span class="text-slate-500">Discount</span><span>−${money(t.discount)}</span></div>` : ''}
@@ -1440,12 +1511,12 @@ function orderEditor(parent, b) {
     const over = ed.items.find(i => num(i.qty) > maxFor(i.sku));
     if (over) return toast(`${over.name}: only ${maxFor(over.sku)} available.`, 'error');
     if (ed.pay === 'partial' && !(t.paid > 0 && t.paid < t.total)) return toast('For a partial payment, enter an amount above 0 and below the total.', 'error');
-    if (t.paid > t.total + 0.004) return toast(`The amount paid (${money(t.paid)}) is more than the new total. Choose "Full" or lower the amount.`, 'error');
+    if (t.paid > t.total + 0.004) return toast(`The amount paid (${money(t.paid)}) is more than the new total. Choose "Full payment" or lower the amount.`, 'error');
     if (t.delta > 0 && !ed.method) { $('#oe-meth', body).focus(); return toast('Choose how the extra money was paid.', 'error'); }
     const payload = { miner: ed.miner, orderDate: ed.orderDate, notes: ed.notes, invoiceRemarks: ed.invoiceRemarks, discount: num(ed.discount), shippingFee: num(ed.shippingFee),
       items: ed.items.map(i => ({ sku: i.sku, qty: num(i.qty), unitPrice: i.unitPrice === '' ? null : num(i.unitPrice) })), amountPaid: t.paid, method: ed.method };
     savingEdit = true;
-    busy(ev.currentTarget, Api.authed('editOrder', o.orderId, payload).then(nb => {
+    busy(ev.currentTarget, saveWithReceipt($('#oe-receipt', body), canAttachReceipt(), 'editOrder', [o.orderId], payload).then(nb => {
       if (nb.products) S.products = nb.products; S.fin = null; m.close(); drawOrder(parent, nb); refreshOrderRow(nb.order); toast('Order updated');
       if (S.view === 'orders') loadOrders();
     }).catch(e => {
@@ -1469,7 +1540,7 @@ function deleteOrderFlow(parent, b) {
   const recorded = b.payments.reduce((sum, entry) => sum + (entry.type === 'Income' ? num(entry.amount) : 0), 0);
   const refunds = b.payments.reduce((sum, entry) => sum + (entry.type === 'Expense' ? num(entry.amount) : 0), 0);
   const m = openModal({ title: 'Delete ' + o.invoiceNo + '?', size: 'sm',
-    body: `<p class="mb-3 text-sm">This permanently removes the order. Handle any actual refund through your payment provider.</p>
+    body: `<p class="mb-3 text-sm">This permanently removes the order.${o.receiptUrl ? ' Its payment receipt will move to Drive trash.' : ''} Handle any actual refund through your payment provider.</p>
       <dl class="space-y-2 rounded-lg bg-slate-50 p-3 text-sm">
         <div class="flex justify-between gap-2"><dt>Units returned to stock</dt><dd>${units}</dd></div>
         <div class="flex justify-between gap-2"><dt>Recorded payments removed</dt><dd>${money(recorded)}</dd></div>
@@ -1486,7 +1557,7 @@ function deleteOrderFlow(parent, b) {
       S.orders = (S.orders || []).filter(order => order.orderId !== o.orderId);
       renderOrderList();
       if (S.view === 'orders') { loadOrders(); loadOverdueAlert(); }
-      Api.authed('listProducts').then(products => { S.products = products; }).catch(showErr);
+      Api.authed('listProducts').then(products => { S.products = products; renderLowStockAlert(); }).catch(showErr);
       toast(result.deleted ? 'Order deleted' : 'Order was already removed');
     }).catch(showErr).finally(() => { m.deleting = false; }));
   };
@@ -1518,6 +1589,21 @@ function groupProducts(rows) {
     minPrice: Math.min(...g.variants.map(x => x.price)), maxPrice: Math.max(...g.variants.map(x => x.price)) }));
 }
 let invFilter = { q: '', show: 'all' };
+function lowStockThreshold() {
+  const value = S.settings.lowStockThreshold, threshold = Number(value);
+  return value != null && String(value).trim() !== '' && Number.isSafeInteger(threshold) && threshold >= 0 ? threshold : 2;
+}
+const isLowStock = p => p.status === 'Active' && p.stock <= lowStockThreshold();
+function renderLowStockAlert() {
+  const box = $('#low-stock-alert');
+  if (!box) return;
+  const low = S.products.filter(isLowStock);
+  box.innerHTML = low.length ? `<div class="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+    <span><strong>Low stock</strong> · ${plural(low.length, 'SKU')} at ${lowStockThreshold()} or fewer</span>
+    <button type="button" class="btn btn-secondary btn-sm" data-low-stock>View low stock</button></div>` : '';
+  const button = $('[data-low-stock]', box);
+  if (button) button.onclick = () => { invFilter = { q: '', show: 'low' }; go('inventory'); };
+}
 /** Products used vs the plan's limit (max 0 = unlimited). */
 function productUsage() {
   const used = new Set(S.products.map(p => p.productId)).size;
@@ -1532,7 +1618,7 @@ function viewInventory(v) {
   </div>
   <div class="mb-4 flex flex-wrap gap-3">
     <input id="inv-q" class="input max-w-sm flex-1" type="search" placeholder="Search products or SKU" value="${h(invFilter.q)}">
-    <div class="flex rounded-lg bg-slate-200/70 p-1">${[['all', 'All'], ['in', 'In stock'], ['low', 'Low (≤2)'], ['out', 'Sold out']].map(([k, l]) => `<button class="seg ${invFilter.show === k ? 'active' : ''}" data-show="${k}">${l}</button>`).join('')}</div>
+    <div class="flex rounded-lg bg-slate-200/70 p-1">${[['all', 'All'], ['in', 'In stock'], ['low', `Low (≤${lowStockThreshold()})`], ['out', 'Sold out']].map(([k, l]) => `<button class="seg ${invFilter.show === k ? 'active' : ''}" data-show="${k}">${l}</button>`).join('')}</div>
   </div>
   <div id="inv-grid" class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3"></div>`;
   $('#inv-q', v).oninput = e => { invFilter.q = e.target.value; renderInvGrid(); };
@@ -1557,53 +1643,78 @@ function renderInvGrid() {
   const groups = groupProducts(S.products).sort((a, b) => a.name.localeCompare(b.name));
   const q = invFilter.q.trim().toLowerCase();
   const shown = groups.filter(g => (!q || [g.name].concat(g.variants.map(x => x.sku + ' ' + x.variation)).join(' ').toLowerCase().includes(q))
-    && (invFilter.show === 'all' || (invFilter.show === 'in' && g.stock > 0) || (invFilter.show === 'out' && g.stock === 0) || (invFilter.show === 'low' && g.variants.some(x => x.stock > 0 && x.stock <= 2))));
+    && (invFilter.show === 'all' || (invFilter.show === 'in' && g.stock > 0) || (invFilter.show === 'out' && g.stock === 0) || (invFilter.show === 'low' && g.variants.some(isLowStock))));
   const units = groups.reduce((s, g) => s + g.stock, 0), value = S.products.reduce((s, p) => s + p.stock * p.price, 0);
+  const low = S.products.filter(isLowStock).length;
   const u = productUsage();
   $('#inv-sum').innerHTML = `${plural(groups.length, 'product')} · ${plural(S.products.length, 'SKU')} · ${units} pcs in stock · stock value ${money(value)}`
+    + (low ? ` · <strong class="text-amber-800">${plural(low, 'SKU')} at or below the alert threshold</strong>` : '')
     + (u.max ? ` · <span class="${u.used >= u.max ? 'font-semibold text-rose-700' : u.used >= u.max * 0.8 ? 'font-semibold text-amber-700' : ''}">plan limit ${u.used} / ${plural(u.max, 'product')}</span>` : '');
   if (!shown.length) {
     box.innerHTML = `<div class="card col-span-full p-10 text-center"><p class="mb-3 text-sm text-slate-500">${groups.length ? 'No product matches.' : 'Start your inventory with your first product.'}</p>${groups.length ? '' : '<button class="btn btn-primary" data-w onclick="productEditor(null)">+ Add product</button>'}</div>`;
     return;
   }
   box.innerHTML = shown.map(g => `
-    <div class="card flex flex-col ${g.stock === 0 ? 'opacity-70' : ''}">
+    <div class="card flex flex-col ${g.variants.some(isLowStock) ? 'border-amber-300' : ''}">
       <div class="flex gap-3 p-3">
         ${thumb(g.imageUrl, 'h-20 w-20')}
         <div class="min-w-0 flex-1">
           <div class="flex items-start justify-between gap-2"><div class="truncate font-semibold">${h(g.name)}</div>
-            ${g.stock === 0 ? '<span class="badge bg-slate-200 text-slate-700">Sold out</span>' : `<span class="badge bg-brand-50 text-brand-700">${g.stock} pcs</span>`}</div>
+            ${g.stock === 0 ? '<span class="badge bg-rose-50 text-rose-800">Sold out</span>' : `<span class="badge bg-brand-50 text-brand-700">${g.stock} pcs</span>`}</div>
           <div class="text-sm font-semibold text-brand-700">${g.minPrice === g.maxPrice ? money(g.minPrice) : money(g.minPrice) + ' – ' + money(g.maxPrice)}</div>
-          <div class="mt-1.5 flex flex-wrap gap-1">${g.variants.map(x => `<span title="${h(x.sku)}" class="rounded-md px-1.5 py-0.5 text-[11px] font-medium ${x.stock === 0 ? 'bg-slate-100 text-slate-400 line-through' : x.stock <= 2 ? 'bg-amber-50 text-amber-800' : 'bg-slate-100 text-slate-700'}">${h(x.variation || x.sku)} · ${x.stock}</span>`).join('')}</div>
+          <div class="mt-1.5 flex flex-wrap gap-1">${g.variants.map(x => `<span title="${h(x.sku)}" class="rounded-md px-1.5 py-0.5 text-[11px] font-medium ${x.stock === 0 ? 'bg-rose-50 text-rose-800' : isLowStock(x) ? 'bg-amber-50 text-amber-800' : 'bg-slate-100 text-slate-700'}">${h(x.variation || x.sku)} · ${x.stock}${x.stock === 0 ? ' · Sold out' : isLowStock(x) ? ' · Low stock' : ''}</span>`).join('')}</div>
         </div>
       </div>
       <div class="mt-auto flex gap-1 border-t border-slate-100 p-2">
         <button class="btn btn-ghost btn-sm flex-1" data-act="edit" data-id="${h(g.productId)}">Edit</button>
-        <button class="btn btn-ghost btn-sm flex-1" data-act="stock" data-id="${h(g.productId)}" data-w>Restock</button>
+        <button class="btn btn-ghost btn-sm flex-1" data-act="stock" data-id="${h(g.productId)}" data-w>Adjust stock</button>
         <button class="btn btn-ghost btn-sm flex-1 text-rose-600" data-act="archive" data-id="${h(g.productId)}" data-w>Archive</button>
       </div>
     </div>`).join('');
 }
-async function archiveProduct(g) {
-  if (!(await confirmBox(`Archive ${g.name}?`, 'It disappears from your inventory and the order list. Past orders keep it.', 'Archive', true))) return;
-  Api.authed('deleteProduct', g.productId).then(r => { S.products = r.products; renderInvGrid(); toast('Product archived'); }).catch(showErr);
+function stockReasonField(id, label = 'Reason for stock removal') {
+  return `<div class="space-y-1"><label class="label" for="${id}">${label}</label>
+    <textarea id="${id}" class="input" rows="2" maxlength="300" placeholder="Damaged item, lost, or giveaway"></textarea></div>`;
+}
+function archiveProduct(g) {
+  let needsReason = g.stock > 0;
+  const m = openModal({ title: `Archive ${g.name}?`, size: 'sm',
+    body: `<p class="mb-3 text-sm text-slate-600">This removes the product and its variants from the inventory and order list. Past orders still show it.</p>
+      <div data-archive-reason class="${needsReason ? '' : 'hidden'}">${stockReasonField('archive-reason')}</div>`,
+    footer: '<button type="button" class="btn btn-secondary" data-close>Cancel</button><button type="button" class="btn btn-danger" data-archive>Archive</button>' });
+  const input = $('#archive-reason', m.body);
+  $('[data-close]', m.el).onclick = () => m.close();
+  $('[data-archive]', m.el).onclick = e => {
+    const reason = input.value.trim();
+    if (needsReason && !reason) { input.focus(); return toast('Enter a reason for removing stock.', 'error'); }
+    busy(e.currentTarget, Api.authed('deleteProduct', g.productId, reason).then(r => {
+      S.products = r.products; m.close(); renderInvGrid(); toast('Product archived');
+    }).catch(err => {
+      if (err.code === 'STOCK_REASON') { needsReason = true; $('[data-archive-reason]', m.body).classList.remove('hidden'); input.focus(); }
+      showErr(err);
+    }));
+  };
 }
 function stockEditor(g) {
-  const m = openModal({ title: `Restock ${g.name}`, size: 'md',
-    body: `<p class="mb-3 text-sm text-slate-500">Type how many pieces arrived (or a negative number to remove damaged or lost pieces).</p>
+  const m = openModal({ title: `Adjust stock for ${g.name}`, size: 'md',
+    body: `<p class="mb-3 text-sm text-slate-500">Enter how many pieces to add. Use a negative number and enter a reason to remove pieces.</p>
       <div class="divide-y divide-slate-100 rounded-lg border border-slate-200">${g.variants.map(x => `
         <div class="flex items-center gap-3 px-3 py-2" data-sku="${h(x.sku)}">
           <div class="min-w-0 flex-1"><div class="truncate text-sm font-medium">${h(x.variation || 'No variation')}</div><div class="text-xs text-slate-500">${h(x.sku)} · <span data-now>${x.stock}</span> in stock</div></div>
-          <input class="input w-24 text-center" type="number" step="1" placeholder="+0" aria-label="Change for ${h(x.variation || x.sku)}">
+          <input class="input w-24 text-center" type="number" data-stock-delta step="1" placeholder="+0" aria-label="Change for ${h(x.variation || x.sku)}">
           <button class="btn btn-secondary btn-sm" data-apply data-busy="" data-w>Apply</button>
-        </div>`).join('')}</div>`,
+        </div>`).join('')}</div><div class="mt-3 hidden" data-adjust-reason>${stockReasonField('adjust-reason')}</div>`,
     footer: '<button class="btn btn-primary" data-close>Done</button>' });
   $('[data-close]', m.el).onclick = () => m.close();
+  const reason = $('#adjust-reason', m.body), inputs = $$('[data-stock-delta]', m.body);
+  const showReason = () => $('[data-adjust-reason]', m.body).classList.toggle('hidden', !inputs.some(input => Number(input.value) < 0));
+  inputs.forEach(input => input.oninput = showReason);
   $$('[data-apply]', m.el).forEach(b => b.onclick = () => {
-    const row = b.closest('[data-sku]'), inp = $('input', row), d = Math.trunc(num(inp.value));
-    if (!d) return toast('Enter how many to add or remove.', 'error');
-    busy(b, Api.authed('adjustStock', row.dataset.sku, d).then(r => {
-      S.products = r.products; $('[data-now]', row).textContent = r.product.stock; inp.value = '';
+    const row = b.closest('[data-sku]'), inp = $('[data-stock-delta]', row), d = Number(inp.value), note = reason.value.trim();
+    if (!Number.isSafeInteger(d) || !d) return toast('Enter a non-zero whole number to add or remove.', 'error');
+    if (d < 0 && !note) { showReason(); reason.focus(); return toast('Enter a reason for removing stock.', 'error'); }
+    busy(b, Api.authed('adjustStock', row.dataset.sku, d, d < 0 ? note : '').then(r => {
+      S.products = r.products; $('[data-now]', row).textContent = r.product.stock; inp.value = ''; showReason();
       toast(`${r.product.variation || r.product.name}: ${r.product.stock} in stock`); renderInvGrid();
     }).catch(showErr));
   });
@@ -1654,6 +1765,7 @@ function productEditor(g) {
           <div id="pe-vars"></div>
           <button class="btn btn-ghost btn-sm" id="pe-var-add">+ Add a variation by hand</button>
         </div>
+        ${isNew ? '' : stockReasonField('pe-reason', 'Reason for stock removal (required for reductions)')}
       </div>
     </div>`,
     footer: `<button class="btn btn-secondary" data-close>Cancel</button><button class="btn btn-primary" data-save data-busy="Saving…" data-w>${isNew ? 'Add product' : 'Save changes'}</button>` });
@@ -1723,7 +1835,8 @@ function productEditor(g) {
     ed.name = $('#pe-name', body).value.trim(); ed.basePrice = $('#pe-price', body).value;
     if (!ed.name) { $('#pe-name', body).focus(); return toast('Enter a product name.', 'error'); }
     if ($('#pe-price', body).value === '' || num(ed.basePrice) < 0) { $('#pe-price', body).focus(); return toast('Enter the base price.', 'error'); }
-    const payload = { productId: ed.productId, name: ed.name, basePrice: num(ed.basePrice), imageUrl: ed.imageUrl, imageFileId: ed.imageFileId };
+    const reason = $('#pe-reason', body);
+    const payload = { productId: ed.productId, name: ed.name, basePrice: num(ed.basePrice), imageUrl: ed.imageUrl, imageFileId: ed.imageFileId, stockReason: reason ? reason.value.trim() : '' };
     if (ed.mode === 'simple') {
       Object.assign(payload, { sku: $('#pe-sku', body).value.trim(), stock: Math.max(0, Math.trunc(num($('#pe-stock', body).value))), stockBase: ed.stockBase, variants: [] });
     } else {
@@ -1735,7 +1848,7 @@ function productEditor(g) {
     busy(ev.currentTarget, Api.authed('saveProduct', payload).then(r => {
       S.products = r.products; m.close(); toast(isNew ? 'Product added' : 'Product saved');
       if (S.view === 'inventory') renderInvGrid(); else renderPickList();
-    }).catch(showErr));
+    }).catch(e => { if (e.code === 'STOCK_REASON' && reason) reason.focus(); showErr(e); }));
   };
   drawImg(); drawMode(); drawAttrs(); drawVars();
 }
@@ -1916,6 +2029,9 @@ function viewSettings(v) {
         <div class="sm:col-span-2">${field('expenseCategories', 'Expense categories (comma-separated)', 'Packaging, Ads, Restock')}</div>
         <div>${field('overdueDays', 'Unpaid / partial payment alert (days)', '7', 'number')}</div>
         <p class="self-end pb-2 text-xs text-slate-500">Unpaid and partly paid orders older than this are flagged in Orders. 0 = no alerts.</p>
+        <div><label class="label" for="s-low-stock">Low Stock Alert Threshold</label>
+          <input id="s-low-stock" data-s="lowStockThreshold" type="number" min="0" step="1" class="input" value="${lowStockThreshold()}"></div>
+        <p class="self-end pb-2 text-xs text-slate-500">Inventory and the Orders dashboard flag each SKU at or below this quantity. Set 0 for sold-out alerts only.</p>
         <div class="sm:col-span-2 flex justify-end"><button type="submit" class="btn btn-primary" data-busy="Saving…" data-w>Save settings</button></div>
       </form></div>`}
     ${Session.imp ? '<div class="card p-4 text-sm text-slate-600"><div class="card-t mb-1">Change PIN</div>Not available in admin view. If the store needs a new PIN, use Reset PIN in the Admin dashboard.</div>' : `<div class="card"><div class="card-h"><span class="card-t">Change PIN</span></div>
