@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#0f9aa8">
+<meta name="theme-color" content="#0b4a5c">
+<link rel="icon" type="image/svg+xml" href="brand/mybizz-icon.svg">
 <title>MyBizz IMS</title>
 <base target="_top">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -15,7 +16,7 @@
     theme: {
       extend: {
         colors: {
-          brand: { 50: '#e8f7f8', 100: '#c6ecef', 200: '#93dbe1', 500: '#0f9aa8', 600: '#0c8592', 700: '#0a6b76', 800: '#0a5660' },
+          brand: { 50: '#e8f7f8', 100: '#c6ecef', 200: '#93dbe1', 500: '#0f9aa8', 600: '#0c8592', 700: '#0a6b76', 800: '#0a5660', 900: '#0b4a5c' },
           ink: '#17333a'
         },
         fontFamily: { sans: ['Inter', 'system-ui', 'Segoe UI', 'Arial', 'sans-serif'] }
@@ -305,6 +306,17 @@ function payBadge(o) {
   return `<span class="badge ${t}">${h(o.paymentStatus || 'Unpaid')}</span>`;
 }
 const variantName = p => p.variation ? p.variation : '';
+/** The MyBizz IMS app icon (same drawing as brand/mybizz-icon.svg). */
+function brandIcon(px) {
+  return `<svg viewBox="0 0 512 512" width="${px}" height="${px}" role="img" aria-label="MyBizz IMS" style="display:block">
+    <rect width="512" height="512" rx="112" fill="#0b4a5c"/><circle cx="384" cy="132" r="60" fill="#f6c21c"/>
+    <path d="M196 214C196 132 316 132 316 214" fill="none" stroke="#fff" stroke-width="30" stroke-linecap="round"/>
+    <path d="M150 214H362L382 392Q384 414 362 414H150Q128 414 130 392Z" fill="#fff"/>
+    <path d="M226 262V356L308 309Z" fill="#0b4a5c" stroke="#0b4a5c" stroke-width="12" stroke-linejoin="round"/>
+    <path d="M0 402C110 350 190 358 256 392C330 430 420 418 512 366V400A112 112 0 0 1 400 512H112A112 112 0 0 1 0 400Z" fill="#14a3a6"/>
+    <path d="M0 402C110 350 190 358 256 392C330 430 420 418 512 366" fill="none" stroke="#fff" stroke-width="14"/></svg>`;
+}
+const brandWordmark = () => '<span class="text-brand-900">My</span><span class="text-brand-500">Bizz</span> <span class="font-semibold text-slate-400">IMS</span>';
 
 /* =====================================================================
  * APP SHELL + ROUTING
@@ -430,7 +442,7 @@ function renderShell() {
   $('#app').innerHTML = `
     <header class="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
       <div class="mx-auto flex h-14 max-w-7xl items-center gap-3 px-4">
-        <div class="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-brand-500 text-sm font-bold text-white">${h(initials(name))}</div>
+        ${isAdmin ? `<div class="h-9 w-9 shrink-0">${brandIcon(36)}</div>` : `<div class="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-brand-500 text-sm font-bold text-white">${h(initials(name))}</div>`}
         <div class="min-w-0">
           <div class="truncate text-sm font-semibold" id="shell-name">${h(name)}</div>
           <div class="truncate text-xs text-slate-500">${h(u.email)}</div>
@@ -475,10 +487,8 @@ function renderLogin(msg) {
   <div class="flex min-h-screen items-center justify-center p-4">
     <div class="w-full max-w-md">
       <div class="mb-6 text-center">
-        <div class="mx-auto mb-3 grid h-14 w-14 place-items-center rounded-2xl bg-brand-500 text-white shadow-lg shadow-brand-500/30">
-          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7l9-4 9 4-9 4-9-4z"/><path d="M3 7v10l9 4 9-4V7"/><path d="M12 11v10"/></svg>
-        </div>
-        <h1 class="text-2xl font-bold">${h(CONFIG.APP_NAME)}</h1>
+        <div class="mx-auto mb-3 w-16 rounded-2xl shadow-lg shadow-brand-900/30">${brandIcon(64)}</div>
+        <h1 class="text-2xl font-extrabold tracking-tight">${brandWordmark()}</h1>
         <p class="text-sm text-slate-500">Live-selling inventory, orders and finances</p>
       </div>
       <div class="card p-5">
