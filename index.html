@@ -641,8 +641,9 @@ function viewOrder(v) {
     <div><h1 class="text-xl font-bold">New order</h1><p class="text-sm text-slate-500">Add the miner's items, take the payment, print the invoice.</p></div>
     <div class="flex gap-2"><button class="btn btn-secondary" id="o-refresh" title="Reload stock">Refresh stock</button><button class="btn btn-ghost" id="o-clear">Clear order</button></div>
   </div>
-  <div class="grid grid-cols-1 gap-4 lg:grid-cols-5">
-    <section class="space-y-4 lg:col-span-3">
+  <div id="o-alert"></div>
+  <div class="grid grid-cols-1 gap-4 lg:grid-cols-5 xl:grid-cols-12">
+    <section class="space-y-4 lg:col-span-3 xl:col-span-5">
       <div class="card">
         <div class="card-h"><span class="card-t">Add items</span><span class="text-xs text-slate-500" id="pick-count"></span></div>
         <div class="p-4">
@@ -655,7 +656,7 @@ function viewOrder(v) {
         <div id="cart"></div>
       </div>
     </section>
-    <section class="space-y-4 lg:col-span-2">
+    <section class="space-y-4 lg:col-span-2 xl:col-span-4">
       <div class="card">
         <div class="card-h"><span class="card-t">Miner details</span></div>
         <div class="space-y-3 p-4">
@@ -690,9 +691,15 @@ function viewOrder(v) {
               <select id="o-meth" class="input"><option value="">Choose…</option>${methods.map(m => `<option ${m === d.payMethod ? 'selected' : ''}>${h(m)}</option>`).join('')}</select></div>
           </div>
           <div id="totals" class="rounded-lg bg-slate-50 p-3 text-sm"></div>
-          <button class="btn btn-primary w-full py-3 text-base" id="o-save" data-busy="Saving order…">Save order and print invoice</button>
+          <div class="grid grid-cols-2 gap-2">
+            <button class="btn btn-secondary py-3" id="o-save-only" data-busy="Saving…" title="Save the order and take the stock, without printing">Save order only</button>
+            <button class="btn btn-primary py-3" id="o-save" data-busy="Saving…">Save &amp; print invoice</button>
+          </div>
         </div>
       </div>
+    </section>
+    <section class="lg:col-span-5 xl:col-span-3">
+      <div class="card xl:sticky xl:top-20">${invoicePreviewCard('o-prev')}</div>
     </section>
   </div>`;
 
@@ -700,21 +707,24 @@ function viewOrder(v) {
   q.oninput = () => renderPickList();
   q.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); const first = $('#pick-list [data-add]'); if (first) { addToCart(first.dataset.add); q.select(); } } };
   $('#pick-list', v).onclick = e => { const b = e.target.closest('[data-add]'); if (b) addToCart(b.dataset.add); };
-  $$('[data-m]', v).forEach(i => i.oninput = () => { d.miner[i.dataset.m] = i.value; saveDraft(); });
-  $('#o-date', v).onchange = e => { d.orderDate = e.target.value; saveDraft(); };
-  $('#o-notes', v).oninput = e => { d.notes = e.target.value; saveDraft(); };
+  $$('[data-m]', v).forEach(i => i.oninput = () => { d.miner[i.dataset.m] = i.value; saveDraft(); renderDraftPreview(); });
+  $('#o-date', v).onchange = e => { d.orderDate = e.target.value; saveDraft(); renderDraftPreview(); };
+  $('#o-notes', v).oninput = e => { d.notes = e.target.value; saveDraft(); renderDraftPreview(); };
   $('#o-disc', v).oninput = e => { d.discount = e.target.value; saveDraft(); renderTotals(); };
   $('#o-ship', v).oninput = e => { d.shippingFee = e.target.value; saveDraft(); renderTotals(); };
   $('#o-amt', v).oninput = e => { d.payAmount = e.target.value; saveDraft(); renderTotals(); };
-  $('#o-meth', v).onchange = e => { d.payMethod = e.target.value; saveDraft(); };
+  $('#o-meth', v).onchange = e => { d.payMethod = e.target.value; saveDraft(); renderDraftPreview(); };
   $$('[data-pay]', v).forEach(b => b.onclick = () => { d.payType = b.dataset.pay; saveDraft(); renderPay(); renderTotals(); });
   $('#o-clear', v).onclick = async () => {
     if (d.items.length && !(await confirmBox('Clear this order?', 'The items and miner details you entered will be removed.', 'Clear', true))) return;
     S.draft = newDraft(); saveDraft(); go('order');
   };
   $('#o-refresh', v).onclick = e => busy(e.currentTarget, Api.authed('listProducts').then(p => { S.products = p; renderPickList(); renderCart(); toast('Stock refreshed'); }).catch(showErr));
-  $('#o-save', v).onclick = e => saveOrder(e.currentTarget);
+  $('#o-save', v).onclick = e => saveOrder(e.currentTarget, true);
+  $('#o-save-only', v).onclick = e => saveOrder(e.currentTarget, false);
+  bindInvoicePreview(v, 'o-prev', renderDraftPreview);
   renderPay(); renderPickList(); renderCart(); renderTotals();
+  loadOverdueAlert();
 }
 function renderPay() {
   const d = S.draft;
@@ -801,8 +811,11 @@ function renderTotals() {
     <div class="mt-1 flex justify-between border-t border-slate-200 pt-2 text-base font-bold"><span>Total</span><span>${money(t.total)}</span></div>
     <div class="flex justify-between py-0.5"><span class="text-slate-500">Paid now</span><span>${money(t.paid)}</span></div>
     <div class="flex justify-between py-0.5 font-semibold ${t.balance > 0 ? 'text-rose-700' : 'text-emerald-700'}"><span>Balance due</span><span>${money(t.balance)}</span></div>`;
+  renderDraftPreview();
 }
-function saveOrder(btn) {
+/** print = true opens the invoice window after saving; false only saves (stock is taken either way). */
+function saveOrder(btn, print) {
+  if (S.savingOrder) return;
   const d = S.draft, t = draftTotals(d);
   if (!d.miner.name.trim()) { $('#m-name').focus(); return toast("Enter the miner's name.", 'error'); }
   if (!d.items.length) return toast('Add at least one item.', 'error');
@@ -814,15 +827,86 @@ function saveOrder(btn) {
     items: d.items.map(i => ({ sku: i.sku, qty: num(i.qty), unitPrice: i.unitPrice === '' ? null : num(i.unitPrice) })),
     payment: { type: d.payType, amount: num(d.payAmount), method: d.payMethod }
   };
+  S.savingOrder = true;
+  $$('#o-save, #o-save-only').forEach(b => { b.disabled = true; });
   busy(btn, Api.authed('createOrder', payload).then(res => {
     S.products = res.products; S.draft = newDraft(); saveDraft(); S.orders = null; S.fin = null;
     go('order');
-    toast(`Order ${res.order.invoiceNo} saved`);
-    openInvoice(res);
+    if (print) { toast(`Order ${res.order.invoiceNo} saved`); openInvoice(res); }
+    else toast(`Order ${res.order.invoiceNo} saved. Print it any time from Orders.`);
   }).catch(e => {
     if (e.code === 'STOCK') Api.authed('listProducts').then(p => { S.products = p; renderPickList(); renderCart(); }).catch(() => {});
     showErr(e);
-  }));
+  }).finally(() => { S.savingOrder = false; $$('#o-save, #o-save-only').forEach(b => { b.disabled = false; }); }));
+}
+
+/* ---------- live invoice preview (New order + Edit order) ---------- */
+function invoicePreviewCard(id) {
+  return `<div class="card-h"><span class="card-t">Invoice preview <span class="ml-1 rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-emerald-700">live</span></span>
+      <div class="flex rounded-lg bg-slate-100 p-1"><button type="button" class="seg" data-pfmt="thermal">80 mm</button><button type="button" class="seg" data-pfmt="a4">A4</button></div></div>
+    <div class="max-h-[75vh] overflow-auto bg-slate-200 p-3"><div id="${id}" class="mx-auto w-max bg-white shadow"></div></div>`;
+}
+const previewFmt = () => LS.get('mybizz_prev_fmt') || 'thermal';
+/** Draws an invoice into the preview box, shrunk to fit its width (so A4 also fits a narrow column). */
+function drawInvoicePreview(id, bundle) {
+  const box = document.getElementById(id); if (!box) return;
+  const fmt = previewFmt();
+  $$('[data-pfmt]', box.closest('.card') || document).forEach(b => b.classList.toggle('active', b.dataset.pfmt === fmt));
+  box.style.zoom = 1;
+  box.innerHTML = invoiceHTML(bundle, fmt);
+  const room = box.parentElement.clientWidth - 24, w = box.scrollWidth;
+  box.style.zoom = w > room && room > 0 ? (room / w).toFixed(3) : 1;
+}
+function bindInvoicePreview(root, id, redraw) {
+  const card = (document.getElementById(id) || root).closest('.card') || root;
+  $$('[data-pfmt]', card).forEach(b => b.onclick = () => { LS.set('mybizz_prev_fmt', b.dataset.pfmt); redraw(); });
+}
+/** The order being typed on the New order page, shaped like a saved order for invoiceHTML(). */
+function draftBundle() {
+  const d = S.draft, t = draftTotals(d);
+  const items = d.items.map(it => { const p = productBySku(it.sku); return { productName: p ? p.name : it.sku, variation: p ? p.variation : '', sku: it.sku,
+    qty: num(it.qty), unitPrice: num(it.unitPrice), lineTotal: round2(num(it.qty) * num(it.unitPrice)) }; });
+  const status = t.total > 0 && t.paid >= t.total - 0.004 ? 'Paid' : t.paid > 0 ? 'Partial' : 'Unpaid';
+  return { order: { invoiceNo: 'NEW (not saved)', orderId: 'not saved yet', orderDate: d.orderDate || todayStr(), minerName: d.miner.name || 'Miner name',
+    phone: d.miner.phone, email: d.miner.email, address: d.miner.address, subtotal: t.subtotal, discount: t.discount, shippingFee: Math.max(0, num(d.shippingFee)),
+    total: t.total, amountPaid: t.paid, balance: t.balance, paymentStatus: status, paymentMethod: d.payType !== 'unpaid' ? d.payMethod : '', orderStatus: 'Active', notes: d.notes },
+    items, payments: [] };
+}
+let previewTimer = 0;
+function renderDraftPreview() {
+  if (!document.getElementById('o-prev') || !S.draft) return;
+  clearTimeout(previewTimer);
+  previewTimer = setTimeout(() => drawInvoicePreview('o-prev', draftBundle()), 60);
+}
+
+/* ---------- overdue unpaid / part-paid orders ---------- */
+const overdueLimit = () => { const v = String((S.settings && S.settings.overdueDays) ?? ''); return v === '' ? 7 : Math.max(0, Math.floor(num(v))); };
+function daysSince(dateStr) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(dateStr || '')); if (!m) return 0;
+  const t = todayStr().split('-').map(Number);
+  return Math.round((Date.UTC(t[0], t[1] - 1, t[2]) - Date.UTC(+m[1], +m[2] - 1, +m[3])) / 86400000);
+}
+function overdueAge(o) {
+  const lim = overdueLimit();
+  if (!lim || o.orderStatus === 'Cancelled' || o.paymentStatus === 'Paid' || !(num(o.balance) > 0)) return 0;
+  const age = daysSince(o.createdAt || o.orderDate);
+  return age > lim ? age : 0;
+}
+/** The alert at the top of New order: overdue orders across all dates. */
+function loadOverdueAlert() {
+  Api.authed('getOverdueSummary').then(r => {
+    const box = $('#o-alert'); if (!box) return;
+    if (!r || !r.days || !r.count) { box.innerHTML = ''; return; }
+    box.innerHTML = `<div class="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
+      <span class="flex-1"><b>${plural(r.count, 'order')}</b> still ${r.count === 1 ? 'has' : 'have'} a balance after more than ${plural(r.days, 'day')}: ${money(r.balance)} to collect (${r.unpaid} unpaid, ${r.partial} partly paid).</span>
+      <button class="btn btn-sm bg-white text-rose-700 ring-1 ring-rose-200 hover:bg-rose-100" id="o-alert-go">View overdue orders</button></div>`;
+    $('#o-alert-go', box).onclick = () => openOrdersTile('overdue', '', '');
+  }).catch(() => {});
+}
+/** Opens Orders on a tile (overdue, shipping…) for a date range ('' = all dates). */
+function openOrdersTile(tile, from, to) {
+  S.ordersFilter = { from: from || '', to: to || '', status: '', q: '', tile };
+  go('orders');
 }
 
 /* =====================================================================
@@ -932,8 +1016,12 @@ const ORDER_TILES = [
   ['Unpaid', 'Unpaid', o => o.orderStatus !== 'Cancelled' && o.paymentStatus === 'Unpaid', 'balance', 'text-rose-700', 'ring-rose-400'],
   ['Partial', 'Partially paid', o => o.orderStatus !== 'Cancelled' && o.paymentStatus === 'Partial', 'balance', 'text-amber-700', 'ring-amber-400'],
   ['Paid', 'Fully paid', o => o.orderStatus !== 'Cancelled' && o.paymentStatus === 'Paid', 'total', 'text-emerald-700', 'ring-emerald-400'],
+  ['overdue', 'Overdue', o => overdueAge(o) > 0, 'balance', 'text-rose-700', 'ring-rose-500'],
+  ['shipping', 'Shipping fees', o => o.orderStatus !== 'Cancelled' && num(o.shippingFee) > 0, 'shippingFee', 'text-sky-700', 'ring-sky-400'],
   ['Cancelled', 'Cancelled', o => o.orderStatus === 'Cancelled', 'total', 'text-slate-500', 'ring-slate-400']
 ];
+/** The part of an order's shipping fee already paid (payments cover the items first, shipping last). */
+const shippingPaid = o => { const ship = Math.max(0, num(o.shippingFee)); return Math.max(0, Math.min(num(o.amountPaid) - (num(o.total) - ship), ship)); };
 function viewOrders(v) {
   const f = S.ordersFilter || (S.ordersFilter = { from: addDays(todayStr(), -29), to: todayStr(), status: '', q: '', tile: 'all' });
   v.innerHTML = `
@@ -946,7 +1034,7 @@ function viewOrders(v) {
       <div class="col-span-2 flex gap-2 md:col-span-1"><button class="btn btn-primary flex-1" data-busy="Loading…">Show orders</button><button type="button" class="btn btn-secondary" id="of-all" title="Every order, any date">All dates</button></div>
     </form>
   </div>
-  <div id="o-tiles" class="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5"></div>
+  <div id="o-tiles" class="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7"></div>
   <div class="card overflow-hidden"><div id="o-list"><div class="p-8 text-center text-sm text-slate-500">Loading…</div></div></div>`;
   $('#of', v).onsubmit = e => {
     e.preventDefault();
@@ -965,9 +1053,10 @@ function loadOrders() {
 function renderOrderTiles() {
   const box = $('#o-tiles'); if (!box) return;
   const all = S.orders || [], f = S.ordersFilter;
-  box.innerHTML = ORDER_TILES.map(([k, label, test, amt, tone, ring]) => {
+  box.innerHTML = ORDER_TILES.filter(t => t[0] !== 'overdue' || overdueLimit() > 0).map(([k, label, test, amt, tone, ring]) => {
     const list = all.filter(test), sum = list.reduce((s, o) => s + num(o[amt]), 0), on = f.tile === k;
-    const sub = amt === 'balance' ? `${money(sum)} to collect` : money(sum);
+    if (k === 'overdue') label = `Overdue · ${overdueLimit()}+ days`;
+    const sub = amt === 'balance' ? `${money(sum)} to collect` : k === 'shipping' ? `${money(sum)} charged` : money(sum);
     return `<button data-tile="${k}" class="card p-3 text-left transition hover:shadow ${on ? 'ring-2 ' + ring : ''}" aria-pressed="${on}">
       <div class="text-xs font-semibold uppercase tracking-wide text-slate-500">${label}</div>
       <div class="mt-0.5 text-2xl font-bold ${tone}">${list.length}</div>
@@ -977,22 +1066,45 @@ function renderOrderTiles() {
 function renderOrderList() {
   const box = $('#o-list'); if (!box) return;
   renderOrderTiles();
-  const tile = ORDER_TILES.find(t => t[0] === (S.ordersFilter.tile || 'all')) || ORDER_TILES[0];
+  let tile = ORDER_TILES.find(t => t[0] === (S.ordersFilter.tile || 'all')) || ORDER_TILES[0];
+  if (tile[0] === 'overdue' && !overdueLimit()) tile = ORDER_TILES[0];
   const rows = (S.orders || []).filter(tile[2]);
-  if (!rows.length) { box.innerHTML = `<div class="p-8 text-center text-sm text-slate-500">${(S.orders || []).length ? `No ${tile[1].toLowerCase()} orders in this period.` : 'No orders in this period.'}</div>`; return; }
+  const what = tile[0] === 'overdue' ? `overdue (more than ${plural(overdueLimit(), 'day')} unpaid)` : tile[0] === 'shipping' ? 'with a shipping fee' : tile[1].toLowerCase();
+  if (!rows.length) { box.innerHTML = `<div class="p-8 text-center text-sm text-slate-500">${(S.orders || []).length ? `No orders ${what} in this period.` : 'No orders in this period.'}</div>`; return; }
+  box.onclick = e => { const r = e.target.closest('[data-open]'); if (r) openOrder(r.dataset.open); };
+  if (tile[0] === 'shipping') return renderShippingList(box, rows);
   const active = rows.filter(o => o.orderStatus !== 'Cancelled'), base = tile[0] === 'Cancelled' ? rows : active;
   const sum = k => base.reduce((s, o) => s + num(o[k]), 0);
   box.innerHTML = `<div class="overflow-x-auto"><table class="min-w-full divide-y divide-slate-100">
     <thead class="bg-slate-50"><tr><th class="th">Invoice</th><th class="th">Date</th><th class="th">Miner</th><th class="th text-right">Pcs</th><th class="th text-right">Total</th><th class="th text-right">Paid</th><th class="th text-right">Balance</th><th class="th">Status</th></tr></thead>
-    <tbody class="divide-y divide-slate-100">${rows.map(o => `<tr class="cursor-pointer hover:bg-brand-50/40 ${o.orderStatus === 'Cancelled' ? 'opacity-60' : ''}" data-open="${h(o.orderId)}">
-      <td class="td font-semibold text-brand-700">${h(o.invoiceNo)}</td><td class="td whitespace-nowrap">${fmtDate(o.orderDate)}</td>
+    <tbody class="divide-y divide-slate-100">${rows.map(o => { const late = overdueAge(o); return `<tr class="cursor-pointer ${late ? 'bg-rose-50 hover:bg-rose-100/70' : 'hover:bg-brand-50/40'} ${o.orderStatus === 'Cancelled' ? 'opacity-60' : ''}" data-open="${h(o.orderId)}">
+      <td class="td font-semibold text-brand-700 ${late ? 'border-l-4 border-rose-500' : ''}">${h(o.invoiceNo)}</td><td class="td whitespace-nowrap">${fmtDate(o.orderDate)}</td>
       <td class="td"><div class="font-medium">${h(o.minerName)}</div><div class="text-xs text-slate-500">${h(o.phone)}</div></td>
       <td class="td text-right">${o.itemCount}</td><td class="td text-right">${money(o.total)}</td><td class="td text-right">${money(o.amountPaid)}</td>
-      <td class="td text-right font-semibold ${o.balance > 0 && o.orderStatus !== 'Cancelled' ? 'text-rose-700' : ''}">${money(o.balance)}</td><td class="td">${payBadge(o)}</td></tr>`).join('')}</tbody>
+      <td class="td text-right font-semibold ${o.balance > 0 && o.orderStatus !== 'Cancelled' ? 'text-rose-700' : ''}">${money(o.balance)}</td>
+      <td class="td whitespace-nowrap">${payBadge(o)}${late ? ` <span class="badge bg-rose-600 text-white" title="Created ${late} days ago">Overdue · ${late} d</span>` : ''}</td></tr>`; }).join('')}</tbody>
     <tfoot class="bg-slate-50 text-sm font-semibold"><tr><td class="td" colspan="4">${tile[0] === 'Cancelled' ? plural(rows.length, 'cancelled order') : plural(active.length, tile[0] === 'all' ? 'active order' : tile[1].toLowerCase() + ' order')}</td>
       <td class="td text-right">${money(sum('total'))}</td><td class="td text-right">${money(sum('amountPaid'))}</td><td class="td text-right">${money(sum('balance'))}</td><td></td></tr></tfoot>
   </table></div>`;
-  box.onclick = e => { const r = e.target.closest('[data-open]'); if (r) openOrder(r.dataset.open); };
+}
+/** Shipping breakdown: every active order with a shipping fee, what was charged, paid and still owed. */
+function renderShippingList(box, rows) {
+  const tot = k => rows.reduce((s, o) => s + k(o), 0);
+  const charged = tot(o => num(o.shippingFee)), paid = tot(shippingPaid);
+  box.innerHTML = `<div class="flex flex-wrap gap-x-6 gap-y-1 border-b border-slate-100 bg-sky-50 px-4 py-3 text-sm text-sky-900">
+      <span>Charged: <b>${money(charged)}</b></span><span>Already paid by miners: <b>${money(paid)}</b></span><span>Still to collect: <b>${money(charged - paid)}</b></span>
+      <span class="text-xs text-sky-700">Shipping is not counted as income; it is money for the courier.</span></div>
+    <div class="overflow-x-auto"><table class="min-w-full divide-y divide-slate-100">
+    <thead class="bg-slate-50"><tr><th class="th">Invoice</th><th class="th">Date</th><th class="th">Miner / address</th><th class="th text-right">Order total</th><th class="th text-right">Shipping fee</th><th class="th text-right">Shipping paid</th><th class="th text-right">Shipping due</th><th class="th">Status</th></tr></thead>
+    <tbody class="divide-y divide-slate-100">${rows.map(o => { const sp = shippingPaid(o); return `<tr class="cursor-pointer hover:bg-sky-50/60" data-open="${h(o.orderId)}">
+      <td class="td font-semibold text-brand-700">${h(o.invoiceNo)}</td><td class="td whitespace-nowrap">${fmtDate(o.orderDate)}</td>
+      <td class="td"><div class="font-medium">${h(o.minerName)}</div><div class="max-w-xs truncate text-xs text-slate-500" title="${h(o.address)}">${h(o.address || '')}</div></td>
+      <td class="td text-right">${money(o.total)}</td><td class="td text-right font-semibold text-sky-700">${money(o.shippingFee)}</td>
+      <td class="td text-right">${money(sp)}</td><td class="td text-right ${num(o.shippingFee) - sp > 0.004 ? 'font-semibold text-rose-700' : ''}">${money(num(o.shippingFee) - sp)}</td>
+      <td class="td">${payBadge(o)}</td></tr>`; }).join('')}</tbody>
+    <tfoot class="bg-slate-50 text-sm font-semibold"><tr><td class="td" colspan="3">${plural(rows.length, 'order')} with shipping</td>
+      <td class="td text-right">${money(tot(o => num(o.total)))}</td><td class="td text-right">${money(charged)}</td><td class="td text-right">${money(paid)}</td><td class="td text-right">${money(charged - paid)}</td><td></td></tr></tfoot>
+  </table></div>`;
 }
 function openOrder(orderId) {
   const m = openModal({ title: 'Order', size: 'lg', body: '<div class="p-8 text-center text-sm text-slate-500">Loading…</div>' });
@@ -1101,6 +1213,7 @@ function orderEditor(parent, b) {
           <div id="oe-meth-w"><label class="label" for="oe-meth">Extra money paid with</label><select id="oe-meth" class="input"><option value="">Choose…</option>${methods.map(x => `<option>${h(x)}</option>`).join('')}</select></div>
         </div>
         <div id="oe-tot" class="rounded-lg bg-slate-50 p-3 text-sm"></div>
+        <div class="card overflow-hidden">${invoicePreviewCard('oe-prev')}</div>
       </section>
     </div>`,
     footer: '<button class="btn btn-secondary" data-close>Cancel</button><button class="btn btn-primary" data-save data-busy="Saving…" data-w>Save changes</button>' });
@@ -1118,6 +1231,17 @@ function orderEditor(parent, b) {
       <div class="flex justify-between"><span class="text-slate-500">Paid</span><span>${money(t.paid)}</span></div>
       <div class="flex justify-between font-semibold ${t.balance > 0 ? 'text-rose-700' : t.balance < 0 ? 'text-rose-700' : 'text-emerald-700'}"><span>${t.balance < 0 ? 'Paid more than the total' : 'Balance due'}</span><span>${money(t.balance)}</span></div>
       ${t.delta ? `<div class="mt-2 rounded-md ${t.delta > 0 ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-50 text-amber-800'} p-2 text-xs">${t.delta > 0 ? `${money(t.delta)} more received: recorded as a payment.` : `${money(-t.delta)} less than before: recorded as a payment adjustment in Finances.`}</div>` : ''}`;
+    drawPreview();
+  };
+  const drawPreview = () => {
+    const t = calc(), status = t.total > 0 && t.paid >= t.total - 0.004 ? 'Paid' : t.paid > 0 ? 'Partial' : 'Unpaid';
+    drawInvoicePreview('oe-prev', {
+      order: Object.assign({}, o, { minerName: ed.miner.name || 'Miner name', phone: ed.miner.phone, email: ed.miner.email, address: ed.miner.address,
+        orderDate: ed.orderDate || o.orderDate, notes: ed.notes, subtotal: t.subtotal, discount: t.discount, shippingFee: t.ship, total: t.total,
+        amountPaid: t.paid, balance: t.balance, paymentStatus: status, paymentMethod: t.delta > 0 && ed.method ? ed.method : o.paymentMethod }),
+      items: ed.items.map(i => ({ productName: i.name, variation: i.variation, sku: i.sku, qty: num(i.qty), unitPrice: num(i.unitPrice), lineTotal: round2(num(i.qty) * num(i.unitPrice)) })),
+      payments: b.payments
+    });
   };
   const drawItems = () => {
     const box = $('#oe-items', body);
@@ -1149,13 +1273,14 @@ function orderEditor(parent, b) {
       ed.q = ''; $('#oe-q', body).value = ''; drawItems(); drawResults(); drawTotals();
     });
   };
-  $$('[data-mi]', body).forEach(x => x.oninput = () => { ed.miner[x.dataset.mi] = x.value; });
-  $('#oe-date', body).onchange = e => { ed.orderDate = e.target.value; };
-  $('#oe-notes', body).oninput = e => { ed.notes = e.target.value; };
+  $$('[data-mi]', body).forEach(x => x.oninput = () => { ed.miner[x.dataset.mi] = x.value; drawPreview(); });
+  $('#oe-date', body).onchange = e => { ed.orderDate = e.target.value; drawPreview(); };
+  $('#oe-notes', body).oninput = e => { ed.notes = e.target.value; drawPreview(); };
+  bindInvoicePreview(body, 'oe-prev', drawPreview);
   $('#oe-disc', body).oninput = e => { ed.discount = e.target.value; drawTotals(); };
   $('#oe-ship', body).oninput = e => { ed.shippingFee = e.target.value; drawTotals(); };
   $('#oe-amt', body).oninput = e => { ed.amountPaid = e.target.value; drawTotals(); };
-  $('#oe-meth', body).onchange = e => { ed.method = e.target.value; };
+  $('#oe-meth', body).onchange = e => { ed.method = e.target.value; drawPreview(); };
   $('#oe-q', body).oninput = e => { ed.q = e.target.value; drawResults(); };
   $$('[data-pay]', body).forEach(x => x.onclick = () => { ed.pay = x.dataset.pay; if (ed.pay === 'partial' && !(num(ed.amountPaid) > 0)) ed.amountPaid = ''; drawTotals(); });
   $('[data-close]', m.el).onclick = () => m.close();
@@ -1489,13 +1614,17 @@ function renderFinance() {
   const days = f.daily.slice(-31), dmax = Math.max(1, ...days.map(d => Math.max(d.income, d.expense)));
   const entries = f.entries.filter(e => S.finType === 'all' || e.type.toLowerCase() === S.finType);
   box.innerHTML = `
-  <div class="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
+  <div class="grid grid-cols-2 gap-3 md:grid-cols-4">
     ${card('Income received', money(s.cashReceived), num(s.shippingCollected) ? `Payments, without ${money(s.shippingCollected)} shipping` : 'All payments incl. down payments', 'text-emerald-700')}
     ${card('Completed income', money(s.completedIncome), `${plural(s.paidOrders, 'fully paid order')} · no shipping`)}
     ${card('Expenses', money(s.expenses), 'Packaging, ads, restock…', 'text-rose-700')}
     ${card('Cash on hand', money(s.cashOnHand), num(s.shippingCollected) ? `Incl. ${money(s.shippingCollected)} shipping collected` : `All time: ${money(s.allTimeCashOnHand)}`, s.cashOnHand < 0 ? 'text-rose-700' : 'text-brand-700')}
-    ${card('Receivables', money(s.receivables), `All time: ${money(s.allTimeReceivables)}`, 'text-amber-700')}
-    ${card('Gross sales', money(s.grossSales), `${plural(s.orders, 'order')} · ${s.itemsSold} pcs${num(s.shippingBilled) ? ` · +${money(s.shippingBilled)} shipping` : ''}`)}
+    ${card('Receivables', money(s.receivables), num(s.overdueOrders) ? `<button class="font-semibold text-rose-700 hover:underline" data-fgo="overdue">${plural(num(s.overdueOrders), 'order')} overdue (${money(s.overdueBalance)}) ›</button>` : `All time: ${money(s.allTimeReceivables)}`, 'text-amber-700')}
+    ${card('Gross sales', money(s.grossSales), `${plural(s.orders, 'order')} · ${s.itemsSold} pcs`)}
+    <button class="card p-4 text-left transition hover:shadow hover:ring-2 hover:ring-sky-300" data-fgo="shipping" title="See the shipping fee of every order">
+      <div class="text-xs font-semibold uppercase tracking-wide text-slate-500">Shipping fees</div>
+      <div class="mt-1 text-2xl font-bold text-sky-700">${money(s.shippingBilled)}</div>
+      <div class="mt-0.5 text-xs text-slate-500">Charged · ${money(s.shippingCollected)} collected · not income ›</div></button>
   </div>
   <div class="mt-3 flex flex-wrap gap-2 text-xs">
     <span class="badge bg-emerald-100 text-emerald-800">${s.paidOrders} paid</span><span class="badge bg-amber-100 text-amber-800">${s.partialOrders} partial</span>
@@ -1525,6 +1654,7 @@ function renderFinance() {
       : '<div class="p-8 text-center text-sm text-slate-500">No entries in this period.</div>'}
   </div>`;
   $$('[data-ft]', box).forEach(b => b.onclick = () => { S.finType = b.dataset.ft; renderFinance(); });
+  $$('[data-fgo]', box).forEach(b => b.onclick = () => b.dataset.fgo === 'overdue' ? openOrdersTile('overdue', '', '') : openOrdersTile('shipping', S.finRange.from, S.finRange.to));
   $$('[data-fe]', box).forEach(b => b.onclick = () => expenseEditor(S.fin.entries.find(e => e.entryId === b.dataset.fe)));
   $$('[data-fo]', box).forEach(b => b.onclick = () => openOrder(b.dataset.fo));
   $$('[data-fd]', box).forEach(b => b.onclick = async () => {
@@ -1587,6 +1717,8 @@ function viewSettings(v) {
         <div class="sm:col-span-2">${field('invoiceFooter', 'Invoice footer', 'Thank you for your order!')}</div>
         <div class="sm:col-span-2">${field('paymentMethods', 'Payment methods (comma-separated)', 'Cash, GCash, Bank Transfer, COD')}</div>
         <div class="sm:col-span-2">${field('expenseCategories', 'Expense categories (comma-separated)', 'Packaging, Ads, Restock')}</div>
+        <div>${field('overdueDays', 'Unpaid / partial payment alert (days)', '7', 'number')}</div>
+        <p class="self-end pb-2 text-xs text-slate-500">Unpaid and partly paid orders older than this are flagged red in Orders and on New order. 0 = no alerts.</p>
         <div class="sm:col-span-2 flex justify-end"><button class="btn btn-primary" data-busy="Saving…" data-w>Save settings</button></div>
       </form></div>`}
     ${Session.imp ? '<div class="card p-4 text-sm text-slate-600"><div class="card-t mb-1">Change PIN</div>Not available in admin view. If the store needs a new PIN, use Reset PIN in the Admin dashboard.</div>' : `<div class="card"><div class="card-h"><span class="card-t">Change PIN</span></div>
