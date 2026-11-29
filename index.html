@@ -138,7 +138,7 @@ const Api = (() => {
         .withFailureHandler(e => reject(err((e && e.message) || 'No connection. Check your internet and try again.', 'NETWORK')))
         .rpc(fn, args));
     }
-    if (!String(CONFIG.API_URL).startsWith('https:')) return Promise.reject(err('The app is not connected yet: set CONFIG.API_URL in index.html to the web app /exec link.', 'CONFIG'));
+    if (!String(CONFIG.API_URL).startsWith('https://script.google.com/macros/s/AKfycbzTC1E2Lt7F3ksNoMZxEjg45frv9vvqMxVyrdGRPEyiF-7EvhAHGGcndgPXKcoYeTw/exec')) return Promise.reject(err('The app is not connected yet: set CONFIG.API_URL in index.html to the web app /exec link.', 'CONFIG'));
     return fetch(CONFIG.API_URL, {
       method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },   // "simple" request: no CORS preflight
       body: JSON.stringify({ fn, args }), redirect: 'follow', credentials: 'omit', cache: 'no-store'
