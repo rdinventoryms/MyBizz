@@ -351,7 +351,7 @@ const App = {
 };
 
 const NAV_CLIENT = [['order', 'New order'], ['orders', 'Orders'], ['inventory', 'Inventory'], ['finance', 'Finances'], ['settings', 'Settings']];
-const NAV_ADMIN = [['admin', 'Stores'], ['plans', 'Plans'], ['adminSettings', 'Settings'], ['settings', 'Account']];
+const NAV_ADMIN = [['admin', 'Stores'], ['plans', 'Plans'], ['adminSettings', 'Settings'], ['perf', 'Performance'], ['settings', 'Account']];
 
 /* ---------- subscription helpers (store side) ---------- */
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
@@ -489,7 +489,7 @@ function go(view) {
   $$('[data-nav]').forEach(b => b.classList.toggle('active', b.dataset.nav === view));
   const v = $('#view'); v.innerHTML = '';
   ({ order: viewOrder, orders: viewOrders, inventory: viewInventory, finance: viewFinance, settings: viewSettings,
-     admin: viewAdmin, plans: viewPlans, adminSettings: viewAdminSettings }[view] || viewOrder)(v);
+     admin: viewAdmin, plans: viewPlans, adminSettings: viewAdminSettings, perf: viewPerformance }[view] || viewOrder)(v);
   window.scrollTo(0, 0);
 }
 
@@ -2009,6 +2009,104 @@ function planEditor(p) {
     if (d.price === '' || num(d.price) < 0) return toast('Enter the price (0 for free).', 'error');
     d.price = num(d.price);
     busy(e.currentTarget, Api.authed('adminSavePlan', d).then(() => { m.close(); toast(isNew ? 'Plan created' : 'Plan saved'); return loadAdmin(); }).catch(showErr));
+  };
+}
+
+/* ---------- System performance ---------- */
+const msTone = ms => ms >= 3000 ? 'text-rose-700' : ms >= 1500 ? 'text-amber-700' : 'text-emerald-700';
+const fmtMs = ms => ms >= 1000 ? (ms / 1000).toFixed(ms >= 10000 ? 0 : 1) + ' s' : Math.round(ms) + ' ms';
+function viewPerformance(v) {
+  const P = S.perf || (S.perf = { days: 7, data: null, f: { user: '', action: '', status: '', minMs: '' } });
+  v.innerHTML = `
+  <div class="mb-4 flex flex-wrap items-end justify-between gap-3">
+    <div><h1 class="text-xl font-bold">System performance</h1><p class="text-sm text-slate-500">How fast the server answers, which calls are slow, and how many fail.</p></div>
+    <div class="flex flex-wrap items-center gap-2">
+      <div class="flex rounded-lg bg-slate-200/70 p-1">${[[1, 'Today'], [7, '7 days'], [30, '30 days']].map(([d, l]) => `<button class="seg ${P.days === d ? 'active' : ''}" data-pdays="${d}">${l}</button>`).join('')}</div>
+      <button class="btn btn-secondary" id="pf-refresh" data-busy="">Refresh</button>
+    </div>
+  </div>
+  <div id="pf-body"><div class="p-8 text-center text-sm text-slate-500">Loading…</div></div>`;
+  $$('[data-pdays]', v).forEach(b => b.onclick = () => { P.days = +b.dataset.pdays; P.data = null; go('perf'); });
+  $('#pf-refresh', v).onclick = e => busy(e.currentTarget, loadPerformance());
+  if (P.data) renderPerformance(); else loadPerformance();
+}
+function loadPerformance() {
+  return Api.authed('adminPerformance', { days: S.perf.days }).then(d => { S.perf.data = d; renderPerformance(); })
+    .catch(e => { showErr(e); const b = $('#pf-body'); if (b) b.innerHTML = `<div class="p-8 text-center text-sm text-rose-600">${h(e.message)}</div>`; });
+}
+function renderPerformance() {
+  const box = $('#pf-body'); if (!box || !S.perf.data) return;
+  const P = S.perf, d = P.data, s = d.summary, f = P.f;
+  const slowest = d.byAction.find(a => a.calls >= 3) || d.byAction[0];
+  const stat = (label, value, sub, tone) => `<div class="card p-4"><div class="text-xs font-semibold uppercase tracking-wide text-slate-500">${label}</div><div class="mt-1 text-2xl font-bold ${tone || ''}">${value}</div><div class="mt-0.5 truncate text-xs text-slate-500">${sub}</div></div>`;
+  const maxCalls = Math.max(1, ...d.byDay.map(x => x.calls));
+  const cacheable = d.byAction.filter(a => /^(get|list)/.test(a.action) && a.calls >= 20).sort((a, b) => b.calls - a.calls).slice(0, 4);
+  const rows = d.rows.filter(r => (!f.user || r.u === f.user) && (!f.action || r.a === f.action) && (!f.status || r.s === f.status) && (!f.minMs || r.ms >= num(f.minMs)));
+  box.innerHTML = `
+  ${d.logging ? '' : '<div class="mb-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-800">Logging is <b>off</b>, so no new calls are recorded. Turn it on below.</div>'}
+  <div class="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+    ${stat(d.days === 1 ? 'Calls today' : `Calls (${d.days} days)`, s.calls.toLocaleString('en-US'), d.days === 1 ? 'Server calls so far today' : `${s.today.toLocaleString('en-US')} today · ${Math.round(s.calls / d.days).toLocaleString('en-US')} a day on average`)}
+    ${stat('Average time', fmtMs(s.avgMs), `Per call · ${s.avgKb} KB answered`, msTone(s.avgMs))}
+    ${stat('95% of calls under', fmtMs(s.p95Ms), `Slowest single call: ${fmtMs(s.maxMs)}`, msTone(s.p95Ms))}
+    ${stat('Error rate', s.errorRate + '%', `${plural(s.errors, 'failed call')} · <span class="${num(s.faults) ? 'font-semibold text-rose-700' : ''}">${plural(num(s.faults), 'server fault')}</span>`, s.errorRate >= 5 ? 'text-rose-700' : s.errorRate >= 1 ? 'text-amber-700' : 'text-emerald-700')}
+    ${stat('Slowest endpoint', slowest ? h(slowest.action) : '—', slowest ? `${fmtMs(slowest.avgMs)} average · ${plural(slowest.calls, 'call')}` : 'No calls yet', slowest ? msTone(slowest.avgMs) : '')}
+    ${stat('Log size', d.rowsInSheet.toLocaleString('en-US'), `rows in Performance_Logs · kept ${d.keepDays} days`)}
+  </div>
+  <div class="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-5">
+    <div class="card lg:col-span-2"><div class="card-h"><span class="card-t">Calls per day</span><span class="text-xs text-slate-500">red = failed</span></div>
+      <div class="p-4"><div class="flex h-40 items-end gap-1">${d.byDay.map(x => `<div class="flex h-full flex-1 flex-col justify-end" title="${fmtDate(x.date)}: ${x.calls} calls, ${x.errors} failed, ${fmtMs(x.avgMs)} average">
+        <div class="w-full rounded-t bg-rose-400" style="height:${x.errors / maxCalls * 100}%"></div><div class="w-full ${x.errors ? '' : 'rounded-t'} bg-brand-500" style="height:${(x.calls - x.errors) / maxCalls * 100}%"></div></div>`).join('')}</div>
+        <div class="mt-1 flex justify-between text-[11px] text-slate-500"><span>${fmtDate(d.from)}</span><span>${fmtDate(d.to)}</span></div></div></div>
+    <div class="card overflow-hidden lg:col-span-3"><div class="card-h"><span class="card-t">Endpoints, slowest first</span><span class="text-xs text-slate-500">click one to filter the log</span></div>
+      ${d.byAction.length ? `<div class="max-h-72 overflow-auto"><table class="min-w-full divide-y divide-slate-100 text-sm">
+        <thead class="sticky top-0 bg-slate-50"><tr><th class="th">Action</th><th class="th text-right">Calls</th><th class="th text-right">Average</th><th class="th text-right">95%</th><th class="th text-right">Slowest</th><th class="th text-right">Avg KB</th><th class="th text-right">Errors</th></tr></thead>
+        <tbody class="divide-y divide-slate-100">${d.byAction.map(a => `<tr class="cursor-pointer hover:bg-brand-50/40 ${f.action === a.action ? 'bg-brand-50' : ''}" data-pact="${h(a.action)}">
+          <td class="td font-medium">${h(a.action)}</td><td class="td text-right">${a.calls}</td><td class="td text-right font-semibold ${msTone(a.avgMs)}">${fmtMs(a.avgMs)}</td>
+          <td class="td text-right">${fmtMs(a.p95Ms)}</td><td class="td text-right">${fmtMs(a.maxMs)}</td><td class="td text-right">${a.avgKb}</td>
+          <td class="td text-right ${a.errors ? 'font-semibold text-rose-700' : 'text-slate-400'}">${a.errors}</td></tr>`).join('')}</tbody></table></div>` : '<p class="p-6 text-center text-sm text-slate-500">No calls in this period.</p>'}
+    </div>
+  </div>
+  ${cacheable.length ? `<div class="mt-4 rounded-lg border border-sky-200 bg-sky-50 p-3 text-sm text-sky-900"><b>Caching ideas:</b> these read-only calls are made often: ${cacheable.map(a => `<code class="rounded bg-white px-1">${h(a.action)}</code> (${a.calls}×, ${fmtMs(a.avgMs)})`).join(', ')}. Caching them (in the browser, or in a Cloudflare Worker later) would save the most server time.</div>` : ''}
+  <div class="card mt-4 overflow-hidden">
+    <div class="card-h flex-wrap">
+      <span class="card-t">Call log</span>
+      <div class="flex flex-wrap items-center gap-2">
+        <select id="pf-user" class="input w-auto py-1.5 text-xs"><option value="">All users</option>${d.byUser.map(u => `<option value="${h(u.user)}" ${f.user === u.user ? 'selected' : ''}>${h(u.user)} (${u.calls})</option>`).join('')}</select>
+        <select id="pf-action" class="input w-auto py-1.5 text-xs"><option value="">All actions</option>${d.byAction.map(a => a.action).sort().map(a => `<option ${f.action === a ? 'selected' : ''}>${h(a)}</option>`).join('')}</select>
+        <div class="flex rounded-lg bg-slate-100 p-1">${[['', 'All'], ['Success', 'Success'], ['Error', 'Errors']].map(([k, l]) => `<button class="seg ${f.status === k ? 'active' : ''}" data-pst="${k}">${l}</button>`).join('')}</div>
+        <label class="flex items-center gap-1 text-xs text-slate-500">Slower than <input id="pf-min" type="number" min="0" step="100" class="input w-24 py-1.5 text-xs" value="${h(f.minMs)}" placeholder="ms"> ms</label>
+        ${f.user || f.action || f.status || f.minMs ? '<button class="btn btn-ghost btn-sm" id="pf-clear">Clear filters</button>' : ''}
+      </div>
+    </div>
+    ${rows.length ? `<div class="max-h-[32rem] overflow-auto"><table class="min-w-full divide-y divide-slate-100 text-sm">
+      <thead class="sticky top-0 bg-slate-50"><tr><th class="th">Time</th><th class="th">User</th><th class="th">Action</th><th class="th text-right">Time taken</th><th class="th text-right">KB</th><th class="th">Status</th><th class="th">Error</th></tr></thead>
+      <tbody class="divide-y divide-slate-100">${rows.slice(0, 400).map(r => `<tr class="${r.s === 'Error' ? 'bg-rose-50/60' : ''}">
+        <td class="td whitespace-nowrap text-xs">${h(r.t)}</td><td class="td max-w-[14rem] truncate text-xs" title="${h(r.u)}">${h(r.u || 'anonymous')}</td><td class="td font-medium">${h(r.a)}</td>
+        <td class="td whitespace-nowrap text-right font-semibold ${msTone(r.ms)}">${fmtMs(r.ms)}</td><td class="td text-right">${r.kb}</td>
+        <td class="td">${r.s === 'Error' ? '<span class="badge bg-rose-100 text-rose-700">Error</span>' : '<span class="badge bg-emerald-100 text-emerald-800">Success</span>'}</td>
+        <td class="td max-w-xs truncate text-xs text-rose-700" title="${h(r.e)}">${h(r.e)}</td></tr>`).join('')}</tbody></table></div>
+      <p class="border-t border-slate-100 px-4 py-2 text-xs text-slate-500">${rows.length > 400 ? `Showing the newest 400 of ${rows.length.toLocaleString('en-US')} matching calls.` : `${plural(rows.length, 'call')}.`} The newest 1,500 calls of the period can be filtered here.</p>`
+      : '<p class="p-6 text-center text-sm text-slate-500">No call matches these filters.</p>'}
+  </div>
+  <div class="card mt-4"><div class="card-h"><span class="card-t">Logging settings</span></div><div class="flex flex-wrap items-end gap-4 p-4">
+    ${toggleHTML('pf-on', d.logging, 'Record every server call', 'Saved to Performance_Logs in batches of 25 (adds about 10–50 ms to a call)')}
+    <div><label class="label" for="pf-days">Keep logs (days)</label><input id="pf-days" type="number" min="1" max="365" class="input w-28" value="${d.keepDays}"></div>
+    <button class="btn btn-secondary" id="pf-save" data-busy="Saving…">Save</button>
+    <button class="btn btn-danger ml-auto" id="pf-purge" data-busy="Deleting…">Delete logs older than ${d.keepDays} days</button>
+  </div><p class="px-4 pb-4 text-xs text-slate-500">The daily 8 AM check also deletes old logs by itself.</p></div>`;
+  const reRender = () => renderPerformance();
+  $$('[data-pact]', box).forEach(r => r.onclick = () => { f.action = f.action === r.dataset.pact ? '' : r.dataset.pact; reRender(); });
+  $('#pf-user', box).onchange = e => { f.user = e.target.value; reRender(); };
+  $('#pf-action', box).onchange = e => { f.action = e.target.value; reRender(); };
+  $$('[data-pst]', box).forEach(b => b.onclick = () => { f.status = b.dataset.pst; reRender(); });
+  const mi = $('#pf-min', box); mi.onchange = () => { f.minMs = mi.value; reRender(); };
+  const cl = $('#pf-clear', box); if (cl) cl.onclick = () => { P.f = { user: '', action: '', status: '', minMs: '' }; reRender(); };
+  $('#pf-save', box).onclick = e => busy(e.currentTarget, Api.authed('adminSaveConfig', { perfLogging: $('#pf-on', box).checked, perfDays: $('#pf-days', box).value })
+    .then(() => { toast('Logging settings saved'); return loadPerformance(); }).catch(showErr));
+  $('#pf-purge', box).onclick = async e => {
+    const btn = e.currentTarget;
+    if (!(await confirmBox('Delete old performance logs?', `Rows older than ${plural(d.keepDays, 'day')} are deleted from Performance_Logs. This can't be undone.`, 'Delete', true))) return;
+    busy(btn, Api.authed('adminPurgePerformance', d.keepDays).then(r => { toast(`${plural(r.deleted, 'old row')} deleted`); return loadPerformance(); }).catch(showErr));
   };
 }
 
