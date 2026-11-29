@@ -113,13 +113,14 @@
 <script>
 /* =====================================================================
  * CONFIG
- * API_URL: leave '' when this page is served by Apps Script (google.script.run is used).
- * When hosting on GitHub Pages / Cloudflare Pages, paste the web app /exec link here.
+ * API_URL: the web app /exec link. Used only when the page is hosted outside Apps Script (GitHub Pages /
+ * Cloudflare Pages); inside Apps Script google.script.run is used and this value is ignored.
+ * Write the two slashes after "https:" as \/\/ (Apps Script cuts text after a double slash inside the page).
  * Later, to move to a Cloudflare Worker, point it at the Worker: it only has to accept POST {fn, args}
  * and answer {ok:true, result} or {ok:false, error, code}.
  * ===================================================================== */
 const CONFIG = {
-  API_URL: '',
+  API_URL: 'https:\/\/script.google.com/macros/s/AKfycbzTC1E2Lt7F3ksNoMZxEjg45frv9vvqMxVyrdGRPEyiF-7EvhAHGGcndgPXKcoYeTw/exec',
   APP_NAME: 'MyBizz IMS'
 };
 
@@ -138,7 +139,7 @@ const Api = (() => {
         .withFailureHandler(e => reject(err((e && e.message) || 'No connection. Check your internet and try again.', 'NETWORK')))
         .rpc(fn, args));
     }
-    if (!String(CONFIG.API_URL).startsWith('https://script.google.com/macros/s/AKfycbzTC1E2Lt7F3ksNoMZxEjg45frv9vvqMxVyrdGRPEyiF-7EvhAHGGcndgPXKcoYeTw/exec')) return Promise.reject(err('The app is not connected yet: set CONFIG.API_URL in index.html to the web app /exec link.', 'CONFIG'));
+    if (!String(CONFIG.API_URL).startsWith('https:')) return Promise.reject(err('The app is not connected yet: set CONFIG.API_URL in index.html to the web app /exec link.', 'CONFIG'));
     return fetch(CONFIG.API_URL, {
       method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },   // "simple" request: no CORS preflight
       body: JSON.stringify({ fn, args }), redirect: 'follow', credentials: 'omit', cache: 'no-store'
