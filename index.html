@@ -1,0 +1,1738 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0f9aa8">
+<title>MyBizz IMS</title>
+<base target="_top">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<script src="https://cdn.tailwindcss.com"></script>
+<script>
+  tailwind.config = {
+    theme: {
+      extend: {
+        colors: {
+          brand: { 50: '#e8f7f8', 100: '#c6ecef', 200: '#93dbe1', 500: '#0f9aa8', 600: '#0c8592', 700: '#0a6b76', 800: '#0a5660' },
+          ink: '#17333a'
+        },
+        fontFamily: { sans: ['Inter', 'system-ui', 'Segoe UI', 'Arial', 'sans-serif'] }
+      }
+    }
+  };
+</script>
+<style type="text/tailwindcss">
+  @layer components {
+    .btn { @apply inline-flex items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-sm font-semibold transition whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed; }
+    .btn-primary { @apply bg-brand-500 text-white hover:bg-brand-600 active:bg-brand-700; }
+    .btn-secondary { @apply bg-white text-ink ring-1 ring-slate-300 hover:bg-slate-50; }
+    .btn-ghost { @apply text-slate-600 hover:bg-slate-100; }
+    .btn-danger { @apply bg-white text-rose-700 ring-1 ring-rose-200 hover:bg-rose-50; }
+    .btn-sm { @apply px-2.5 py-1.5 text-xs; }
+    .input { @apply block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-ink placeholder:text-slate-400 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-100; }
+    .label { @apply mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500; }
+    .card { @apply rounded-xl border border-slate-200 bg-white shadow-sm; }
+    .card-h { @apply flex items-center justify-between gap-3 border-b border-slate-100 px-4 py-3; }
+    .card-t { @apply text-sm font-semibold text-ink; }
+    .badge { @apply inline-flex items-center rounded-full px-2 py-0.5 text-xs font-semibold; }
+    .nav-btn { @apply rounded-lg px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 whitespace-nowrap; }
+    .nav-btn.active { @apply bg-brand-50 text-brand-700; }
+    .seg { @apply flex-1 whitespace-nowrap rounded-md px-2 py-1.5 text-xs font-semibold text-slate-600; }
+    .seg.active { @apply bg-white text-brand-700 shadow; }
+    .th { @apply px-3 py-2 text-left text-xs font-semibold uppercase tracking-wide text-slate-500; }
+    .td { @apply px-3 py-2 text-sm; }
+  }
+</style>
+<style>
+  body { -webkit-tap-highlight-color: transparent; }
+  input[type=number]::-webkit-inner-spin-button { opacity: 1; }
+  #topbar { position: fixed; top: 0; left: 0; right: 0; height: 3px; z-index: 100; background: linear-gradient(90deg, #0f9aa8 0%, #6cc96a 50%, #0f9aa8 100%); background-size: 200% 100%; animation: bar 1s linear infinite; }
+  @keyframes bar { to { background-position: -200% 0; } }
+  .spin { width: 14px; height: 14px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: sp .7s linear infinite; display: inline-block; }
+  @keyframes sp { to { transform: rotate(360deg); } }
+
+  /* ---------- invoice (plain CSS so print output does not depend on Tailwind) ---------- */
+  .inv { color: #111; background: #fff; font-family: 'Inter', Arial, sans-serif; }
+  .inv table { width: 100%; border-collapse: collapse; }
+  .inv .r { text-align: right; } .inv .c { text-align: center; } .inv .b { font-weight: 700; } .inv .mut { color: #555; }
+  .inv-thermal { width: 72mm; padding: 2mm; font-size: 11px; line-height: 1.35; font-family: 'Consolas', 'Courier New', monospace; }
+  .inv-thermal h1 { font-size: 15px; margin: 0 0 2px; text-align: center; font-family: 'Inter', Arial, sans-serif; }
+  .inv-thermal .hr { border-top: 1px dashed #000; margin: 6px 0; }
+  .inv-thermal td { padding: 1px 0; vertical-align: top; }
+  .inv-thermal .tot td { padding: 1px 0; }
+  .inv-thermal .big td { font-size: 13px; font-weight: 700; }
+  .inv-thermal .stamp { text-align: center; font-weight: 700; font-size: 13px; border: 1px solid #000; padding: 3px; margin: 6px 0; letter-spacing: 1px; }
+  .inv-thermal img.logo { display: block; max-height: 40px; max-width: 60%; margin: 0 auto 4px; }
+  .inv-a4 { width: 186mm; padding: 4mm; font-size: 12.5px; line-height: 1.45; }
+  .inv-a4 .top { display: flex; justify-content: space-between; gap: 24px; border-bottom: 3px solid #0f9aa8; padding-bottom: 14px; }
+  .inv-a4 h1 { font-size: 24px; margin: 0; color: #0a5660; }
+  .inv-a4 .ttl { font-size: 28px; font-weight: 800; letter-spacing: 2px; color: #0f9aa8; text-align: right; }
+  .inv-a4 img.logo { max-height: 60px; max-width: 200px; margin-bottom: 6px; display: block; }
+  .inv-a4 .meta { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin: 18px 0; }
+  .inv-a4 .box h3 { font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: #0f9aa8; margin: 0 0 6px; }
+  .inv-a4 .items th { background: #0f9aa8; color: #fff; text-align: left; padding: 8px; font-size: 11px; text-transform: uppercase; letter-spacing: .5px; }
+  .inv-a4 .items td { padding: 8px; border-bottom: 1px solid #e5e7eb; vertical-align: top; }
+  .inv-a4 .items th.r, .inv-a4 .items td.r { text-align: right; }
+  .inv-a4 .sum { width: 300px; margin-left: auto; margin-top: 12px; }
+  .inv-a4 .sum td { padding: 4px 8px; }
+  .inv-a4 .sum .big td { font-size: 16px; font-weight: 800; border-top: 2px solid #111; padding-top: 8px; }
+  .inv-a4 .stamp { display: inline-block; border: 3px solid; padding: 4px 14px; font-weight: 800; font-size: 18px; letter-spacing: 3px; transform: rotate(-4deg); margin-top: 8px; }
+  .inv-a4 .stamp.paid { color: #15803d; } .inv-a4 .stamp.partial { color: #b45309; } .inv-a4 .stamp.unpaid { color: #be123c; } .inv-a4 .stamp.cancelled { color: #64748b; }
+  .inv-a4 .foot { margin-top: 28px; padding-top: 12px; border-top: 1px solid #e5e7eb; text-align: center; color: #555; }
+  /* read-only mode (subscription ended): every control marked data-w is switched off */
+  body.locked [data-w] { opacity: .45; pointer-events: none; }
+  .md h3 { font-size: 14px; font-weight: 700; color: #17333a; margin: 16px 0 4px; }
+  .md p { font-size: 13.5px; line-height: 1.6; color: #475569; margin: 0 0 8px; }
+  #print-root { display: none; }
+  @media print {
+    body.printing > *:not(#print-root) { display: none !important; }
+    body.printing #print-root { display: block !important; }
+    body.printing { background: #fff !important; }
+    * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  }
+</style>
+<style id="page-style"></style>
+</head>
+<body class="bg-slate-50 font-sans text-ink antialiased">
+<div id="topbar" class="hidden"></div>
+<div id="app"><div id="boot" style="padding:48px 16px;text-align:center;color:#64748b;font:14px Arial,sans-serif">Loading…</div></div>
+<script>
+  window.addEventListener('error', function (e) {
+    var b = document.getElementById('boot');
+    if (!b) return;
+    b.style.color = '#be123c';
+    b.textContent = 'The app could not start: ' + (e.message || 'script error') + (e.lineno ? ' (line ' + e.lineno + ')' : '') + '. Re-paste index.html into the Apps Script project and deploy a new version.';
+  });
+</script>
+<div id="modal-root"></div>
+<div id="toast-root" class="pointer-events-none fixed inset-x-0 bottom-4 z-[90] flex flex-col items-center gap-2 px-4"></div>
+<div id="print-root"></div>
+
+<script>
+/* =====================================================================
+ * CONFIG
+ * API_URL: leave '' when this page is served by Apps Script (google.script.run is used).
+ * When hosting on GitHub Pages / Cloudflare Pages, paste the web app /exec link here.
+ * Later, to move to a Cloudflare Worker, point it at the Worker: it only has to accept POST {fn, args}
+ * and answer {ok:true, result} or {ok:false, error, code}.
+ * ===================================================================== */
+const CONFIG = {
+  API_URL: '',
+  APP_NAME: 'MyBizz IMS'
+};
+
+/* =====================================================================
+ * API ADAPTER  - the only place that knows how the server is reached
+ * ===================================================================== */
+const Api = (() => {
+  let pending = 0;
+  const inGas = () => !!(window.google && google.script && google.script.run);
+  function progress(d) { pending = Math.max(0, pending + d); document.getElementById('topbar').classList.toggle('hidden', pending === 0); }
+  function err(message, code) { const e = new Error(message || 'Something went wrong. Please try again.'); e.code = code || 'Error'; return e; }
+  function transport(fn, args) {
+    if (inGas()) {
+      return new Promise((resolve, reject) => google.script.run
+        .withSuccessHandler(resolve)
+        .withFailureHandler(e => reject(err((e && e.message) || 'No connection. Check your internet and try again.', 'NETWORK')))
+        .rpc(fn, args));
+    }
+    if (!String(CONFIG.API_URL).startsWith('https:')) return Promise.reject(err('The app is not connected yet: set CONFIG.API_URL in index.html to the web app /exec link.', 'CONFIG'));
+    return fetch(CONFIG.API_URL, {
+      method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },   // "simple" request: no CORS preflight
+      body: JSON.stringify({ fn, args }), redirect: 'follow', credentials: 'omit', cache: 'no-store'
+    }).then(r => r.text(), () => { throw err('No connection. Check your internet and try again.', 'NETWORK'); })
+      .then(t => { try { return JSON.parse(t); } catch (e) { throw err('Unexpected answer from the server. Check that the web app is deployed with "Who has access: Anyone".', 'SERVER'); } });
+  }
+  function call(fn, ...args) {
+    progress(1);
+    return transport(fn, args)
+      .then(res => { if (res && res.ok) return res.result; throw err(res && res.error, res && res.code); })
+      .finally(() => progress(-1));
+  }
+  const WRITES = new Set(['saveProduct', 'deleteProduct', 'uploadProductImage', 'adjustStock', 'createOrder', 'addPayment', 'cancelOrder',
+    'saveExpense', 'deleteFinanceEntry', 'saveStoreSettings']);
+  function authed(fn, ...args) {
+    if (WRITES.has(fn) && S.sub && S.sub.locked) { openRenewal(); return Promise.reject(err('Your subscription has ended, so your store is read-only. Renew your plan to make changes.', 'SUBSCRIPTION_EXPIRED')); }
+    return call(fn, Session.token, ...args).catch(e => {
+      if (e.code === 'SESSION_EXPIRED' || e.code === 'ACCOUNT_BLOCKED') Session.expire(e.message);
+      if (e.code === 'SUBSCRIPTION_EXPIRED') refreshSubscription();
+      throw e;
+    });
+  }
+  return { call, authed };
+})();
+
+/* localStorage that never throws (some browsers block storage inside the Apps Script frame) */
+const LS = {
+  get(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } },
+  set(k, v) { try { window.localStorage.setItem(k, v); } catch (e) {} },
+  del(k) { try { window.localStorage.removeItem(k); } catch (e) {} }
+};
+
+/* =====================================================================
+ * SESSION + STATE
+ * ===================================================================== */
+const Session = {
+  token: '', user: null,
+  load() { try { const s = JSON.parse(LS.get('mybizz_session') || 'null'); if (s && s.token) { this.token = s.token; this.user = s.user; } } catch (e) {} },
+  save() { LS.set('mybizz_session', JSON.stringify({ token: this.token, user: this.user })); },
+  clear() { this.token = ''; this.user = null; LS.del('mybizz_session'); },
+  expire(msg) { this.clear(); closeAllModals(); App.showLogin(msg || 'Your session expired. Please log in again.'); }
+};
+const S = { view: '', settings: {}, products: [], publicCfg: null, draft: null, orders: null, ordersFilter: null, fin: null, finRange: null, finType: 'all',
+            sub: null, plans: [], renewal: {}, terms: null, warned: false,
+            admin: null, adminFilter: 'all', adminQ: '' };
+
+/** Stores what getBootstrap / login returns for a store account. */
+function applyBoot(b) {
+  if (!b) return;
+  if (b.settings) S.settings = b.settings;
+  if (b.products) S.products = b.products;
+  if (b.subscription) S.sub = b.subscription;
+  if (b.plans) S.plans = b.plans;
+  if (b.renewal) S.renewal = b.renewal;
+  document.body.classList.toggle('locked', !!(S.sub && S.sub.locked));
+}
+function refreshSubscription() {
+  return Api.authed('getBootstrap').then(b => { applyBoot(b); renderSubBanner(); if (S.view === 'order') go('order'); }).catch(() => {});
+}
+
+/* =====================================================================
+ * UTILITIES
+ * ===================================================================== */
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+const h = v => String(v === null || v === undefined ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const num = v => { const n = Number(v); return isFinite(n) ? n : 0; };
+const round2 = v => Math.round(num(v) * 100) / 100;
+const cur = () => (S.settings && S.settings.currency) || '₱';
+const money = v => cur() + num(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const pad = n => String(n).padStart(2, '0');
+const ymd = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+const todayStr = () => ymd(new Date());
+const addDays = (s, n) => { const [y, m, d] = s.split('-').map(Number); return ymd(new Date(y, m - 1, d + n)); };
+function fmtDate(s) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(s || ''));
+  if (!m) return h(s || '');
+  return new Date(+m[1], +m[2] - 1, +m[3]).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+}
+const list = s => String(s || '').split(',').map(x => x.trim()).filter(Boolean);
+const initials = s => String(s || '?').trim().split(/\s+/).slice(0, 2).map(w => w[0]).join('').toUpperCase() || '?';
+
+function toast(msg, type = 'ok') {
+  const el = document.createElement('div');
+  const tone = type === 'error' ? 'bg-rose-600' : type === 'warn' ? 'bg-amber-600' : 'bg-ink';
+  el.className = `pointer-events-auto max-w-md rounded-lg ${tone} px-4 py-2.5 text-sm font-medium text-white shadow-lg transition-opacity`;
+  el.textContent = msg;
+  $('#toast-root').appendChild(el);
+  setTimeout(() => { el.style.opacity = '0'; setTimeout(() => el.remove(), 300); }, type === 'error' ? 6000 : 3000);
+}
+const showErr = e => toast((e && e.message) || String(e), 'error');
+
+/** Disables the button and shows a spinner while the promise runs. */
+function busy(btn, promise) {
+  if (!btn) return promise;
+  const html = btn.innerHTML; btn.disabled = true;
+  btn.innerHTML = `<span class="spin"></span>${btn.dataset.busy ? h(btn.dataset.busy) : ''}`;
+  return Promise.resolve(promise).finally(() => { btn.disabled = false; btn.innerHTML = html; });
+}
+
+/* ---------- modals (stackable) ---------- */
+const modalStack = [];
+function openModal({ title, body = '', footer = '', size = 'md', onClose } = {}) {
+  const widths = { sm: 'max-w-sm', md: 'max-w-lg', lg: 'max-w-3xl', xl: 'max-w-5xl' };
+  const wrap = document.createElement('div');
+  wrap.className = 'fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-slate-900/50 p-0 sm:p-4';
+  wrap.innerHTML = `<div class="flex max-h-[95vh] w-full ${widths[size] || widths.md} flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl bg-white shadow-2xl" role="dialog" aria-modal="true">
+      <div class="flex items-center justify-between gap-3 border-b border-slate-100 px-5 py-3.5">
+        <h2 class="m-title text-base font-semibold text-ink">${h(title || '')}</h2>
+        <button class="m-x btn btn-ghost btn-sm" aria-label="Close">✕</button>
+      </div>
+      <div class="m-body overflow-y-auto px-5 py-4">${body}</div>
+      <div class="m-foot ${footer ? '' : 'hidden'} flex flex-wrap items-center justify-end gap-2 border-t border-slate-100 bg-slate-50 px-5 py-3">${footer}</div>
+    </div>`;
+  const m = {
+    el: wrap, body: $('.m-body', wrap), foot: $('.m-foot', wrap),
+    setFooter(html) { this.foot.innerHTML = html; this.foot.classList.toggle('hidden', !html); },
+    close() { const i = modalStack.indexOf(m); if (i >= 0) modalStack.splice(i, 1); wrap.remove(); if (onClose) onClose(); }
+  };
+  $('.m-x', wrap).onclick = () => m.close();
+  wrap.addEventListener('mousedown', e => { if (e.target === wrap) m.close(); });
+  $('#modal-root').appendChild(wrap);
+  modalStack.push(m);
+  return m;
+}
+function closeAllModals() { while (modalStack.length) modalStack[modalStack.length - 1].close(); }
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && modalStack.length) modalStack[modalStack.length - 1].close(); });
+
+function confirmBox(title, message, okLabel = 'Confirm', danger = false) {
+  return new Promise(resolve => {
+    let done = false;
+    const m = openModal({ title, size: 'sm', body: `<p class="text-sm text-slate-600">${message}</p>`,
+      footer: `<button class="btn btn-secondary" data-no>Cancel</button><button class="btn ${danger ? 'btn-danger' : 'btn-primary'}" data-yes>${h(okLabel)}</button>`,
+      onClose: () => { if (!done) resolve(false); } });
+    $('[data-no]', m.el).onclick = () => m.close();
+    $('[data-yes]', m.el).onclick = () => { done = true; m.close(); resolve(true); };
+  });
+}
+
+/** Shrinks a picture to at most `max` px and returns a JPEG data URL (white background for transparent PNGs). */
+function resizeImage(file, max = 1000) {
+  return new Promise((resolve, reject) => {
+    if (!String(file.type).startsWith('image/')) return reject(new Error('Choose a picture file.'));
+    const img = new Image(), url = URL.createObjectURL(file);
+    img.onload = () => {
+      const k = Math.min(1, max / Math.max(img.width, img.height)), c = document.createElement('canvas');
+      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height); ctx.drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url); resolve(c.toDataURL('image/jpeg', 0.85));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('That picture could not be read.')); };
+    img.src = url;
+  });
+}
+function thumb(url, size = 'h-12 w-12') {
+  return url
+    ? `<img src="${h(url)}" alt="" loading="lazy" referrerpolicy="no-referrer" class="${size} shrink-0 rounded-lg object-cover bg-slate-100" onerror="this.outerHTML='<div class=&quot;${size} shrink-0 rounded-lg bg-slate-100&quot;></div>'">`
+    : `<div class="${size} shrink-0 rounded-lg bg-slate-100 grid place-items-center text-slate-300"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></svg></div>`;
+}
+function payBadge(o) {
+  if (o.orderStatus === 'Cancelled') return '<span class="badge bg-slate-100 text-slate-600">Cancelled</span>';
+  const t = { Paid: 'bg-emerald-100 text-emerald-800', Partial: 'bg-amber-100 text-amber-800', Unpaid: 'bg-rose-100 text-rose-700' }[o.paymentStatus] || 'bg-slate-100 text-slate-600';
+  return `<span class="badge ${t}">${h(o.paymentStatus || 'Unpaid')}</span>`;
+}
+const variantName = p => p.variation ? p.variation : '';
+
+/* =====================================================================
+ * APP SHELL + ROUTING
+ * ===================================================================== */
+const App = {
+  start() {
+    Session.load();
+    Api.call('getPublicConfig').then(c => { S.publicCfg = c; }).catch(() => {}).finally(() => {
+      if (!Session.token) return this.showLogin();
+      Api.authed('getBootstrap').then(b => {
+        Session.user = Object.assign({}, Session.user, b.user); Session.save();
+        applyBoot(b);
+        this.enter();
+      }).catch(e => { if (Session.token) { Session.clear(); this.showLogin(e.message); } });
+    });
+  },
+  enter() {
+    renderShell();
+    go(Session.user.role === 'Admin' ? 'admin' : (S.sub && S.sub.locked ? 'orders' : 'order'));
+    const s = S.sub;
+    if (s && !S.warned) {
+      S.warned = true;
+      if (s.warn) toast(`Your ${s.planName} plan ends ${dayWords(s.daysLeft)}. Renew to keep selling.`, 'warn');
+      else if (s.status === 'Expired') toast('Your subscription has ended. Your store is read-only until you renew.', 'warn');
+    }
+  },
+  showLogin(msg) { renderLogin(msg); }
+};
+
+const NAV_CLIENT = [['order', 'New order'], ['orders', 'Orders'], ['inventory', 'Inventory'], ['finance', 'Finances'], ['settings', 'Settings']];
+const NAV_ADMIN = [['admin', 'Stores'], ['plans', 'Plans'], ['adminSettings', 'Settings'], ['settings', 'Account']];
+
+/* ---------- subscription helpers (store side) ---------- */
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+function dayWords(n) { return n > 1 ? `in ${n} days` : n === 1 ? 'tomorrow' : 'today'; }
+function subLabel(s) {
+  if (!s) return '';
+  if (s.status === 'Suspended') return 'Suspended';
+  if (s.status === 'Expired') return s.planId ? 'Expired' : 'No active plan';
+  return s.daysLeft === 1 ? '1 day left' : `${s.daysLeft} days left`;
+}
+function renderSubBanner() {
+  const box = $('#sub-banner'), chip = $('#sub-chip'), s = S.sub;
+  document.body.classList.toggle('locked', !!(s && s.locked));
+  if (chip) {
+    chip.classList.toggle('hidden', !s);
+    if (s) {
+      const tone = s.locked ? 'bg-rose-100 text-rose-700' : s.warn ? 'bg-amber-100 text-amber-800' : 'bg-brand-50 text-brand-700';
+      chip.className = `badge ${tone} cursor-pointer whitespace-nowrap`;
+      chip.textContent = `${s.planName} · ${subLabel(s)}`;
+    }
+  }
+  if (!box) return;
+  if (!s || (!s.warn && !s.locked)) { box.innerHTML = ''; return; }
+  const ended = s.status === 'Expired';
+  const msg = ended
+    ? (s.planId ? `Your ${h(s.planName)} plan ended on <b>${fmtDate(s.expiryDate)}</b>.` : 'Your account has no active plan yet.') + ' Your store is <b>read-only</b>: you can view and print your records, but you cannot add or change anything until you renew.'
+    : `Your ${h(s.planName)} plan ends <b>${dayWords(s.daysLeft)}</b> (${fmtDate(s.expiryDate)}). Renew before then to keep taking orders.`;
+  box.innerHTML = `<div class="${ended ? 'bg-rose-600' : 'bg-amber-500'} text-white">
+    <div class="mx-auto flex max-w-7xl flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5 text-sm">
+      <span class="flex-1">${msg}</span>
+      <button class="btn btn-sm bg-white ${ended ? 'text-rose-700' : 'text-amber-800'} hover:bg-white/90" id="sub-renew">${ended ? 'Renew now' : 'How to renew'}</button>
+    </div></div>`;
+  $('#sub-renew').onclick = openRenewal;
+}
+function featuresList(f) { return String(f || '').split('|').map(x => x.trim()).filter(Boolean); }
+function planCard(p, current) {
+  return `<div class="rounded-xl border ${current ? 'border-brand-500 ring-2 ring-brand-100' : 'border-slate-200'} bg-white p-4">
+    <div class="flex items-start justify-between gap-2"><div class="font-semibold">${h(p.planName)}</div>${current ? '<span class="badge bg-brand-50 text-brand-700">Your plan</span>' : ''}</div>
+    <div class="mt-1 text-xl font-bold text-brand-700">${moneyIn(p.price, S.renewal.currency)} <span class="text-xs font-medium text-slate-500">/ ${plural(p.durationDays, 'day')}</span></div>
+    <div class="text-xs text-slate-500">${p.maxProducts > 0 ? `Up to ${p.maxProducts} products` : 'Unlimited products'}</div>
+    ${featuresList(p.features).length ? `<ul class="mt-2 space-y-0.5 text-xs text-slate-600">${featuresList(p.features).map(x => `<li>✓ ${h(x)}</li>`).join('')}</ul>` : ''}
+  </div>`;
+}
+const moneyIn = (v, c) => (c || cur()) + num(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+function renewalHTML() {
+  const r = S.renewal || {};
+  const lines = [r.email ? `<a class="font-semibold text-brand-700 hover:underline" href="mailto:${h(r.email)}">${h(r.email)}</a>` : '', r.phone ? `<span class="font-semibold">${h(r.phone)}</span>` : ''].filter(Boolean);
+  return `<div class="rounded-lg bg-brand-50 p-3 text-sm text-brand-800">${h(r.note || 'Contact us to renew your subscription.')}
+    ${lines.length ? `<div class="mt-2 space-y-0.5">${lines.map(x => `<div>${x}</div>`).join('')}</div>` : ''}</div>`;
+}
+function openRenewal() {
+  const s = S.sub || {};
+  const m = openModal({ title: 'Renew your subscription', size: 'lg',
+    body: `<div class="mb-3 text-sm text-slate-600">${s.status === 'Active'
+        ? `You are on <b>${h(s.planName)}</b> until <b>${fmtDate(s.expiryDate)}</b> (${subLabel(s)}). A renewal is added after your current period, so you never lose paid days.`
+        : `Your store is read-only right now. As soon as your renewal is recorded, everything unlocks again. Your records are safe.`}</div>
+      ${renewalHTML()}
+      ${S.plans.length ? `<div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">${S.plans.map(p => planCard(p, p.planId === s.planId)).join('')}</div>` : ''}`,
+    footer: '<button class="btn btn-secondary" data-close>Close</button><button class="btn btn-primary" data-check data-busy="Checking…">I already renewed: check again</button>' });
+  $('[data-close]', m.el).onclick = () => m.close();
+  $('[data-check]', m.el).onclick = e => busy(e.currentTarget, Api.authed('getBootstrap').then(b => {
+    const was = S.sub && S.sub.locked; applyBoot(b); renderSubBanner();
+    if (!S.sub.locked) { m.close(); toast(`Active until ${fmtDate(S.sub.expiryDate)}`); if (was) go('order'); }
+    else toast('No renewal recorded yet. It appears here as soon as it is.', 'warn');
+  }).catch(showErr));
+}
+
+/* ---------- Terms & Conditions ---------- */
+function mdLite(text) {
+  const inline = s => h(s).split('**').map((part, i) => i % 2 ? `<b>${part}</b>` : part).join('');
+  return '<div class="md">' + String(text || '').split(/\n\s*\n/).map(block => {
+    const b = block.trim();
+    if (!b) return '';
+    if (b.startsWith('## ') || b.startsWith('# ')) return `<h3>${inline(b.replace(/^#+ /, ''))}</h3>`;
+    return `<p>${inline(b).split('\n').join('<br>')}</p>`;
+  }).join('') + '</div>';
+}
+function openTerms(onAgree) {
+  const m = openModal({ title: 'Terms & Conditions', size: 'lg', body: '<div class="p-8 text-center text-sm text-slate-500">Loading…</div>',
+    footer: onAgree ? '<button class="btn btn-secondary" data-close>Close</button><button class="btn btn-primary" data-agree>I agree</button>' : '<button class="btn btn-primary" data-close>Close</button>' });
+  $('[data-close]', m.el).onclick = () => m.close();
+  const ag = $('[data-agree]', m.el); if (ag) ag.onclick = () => { m.close(); onAgree(); };
+  const draw = t => { m.body.innerHTML = `<p class="mb-3 text-xs text-slate-500">${h(CONFIG.APP_NAME)}${t.updated ? ' · Last updated ' + fmtDate(t.updated) : ''}</p>${mdLite(t.text)}`; };
+  if (S.terms) return draw(S.terms);
+  Api.call('getTerms').then(t => { S.terms = t; draw(t); }).catch(e => { m.body.innerHTML = `<p class="text-sm text-rose-600">${h(e.message)}</p>`; });
+}
+
+function renderShell() {
+  const u = Session.user, isAdmin = u.role === 'Admin';
+  const nav = (isAdmin ? NAV_ADMIN : NAV_CLIENT).map(([k, label]) => `<button class="nav-btn" data-nav="${k}">${label}</button>`).join('');
+  const name = isAdmin ? CONFIG.APP_NAME + ' Admin' : (S.settings.storeName || u.businessName);
+  $('#app').innerHTML = `
+    <header class="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
+      <div class="mx-auto flex h-14 max-w-7xl items-center gap-3 px-4">
+        <div class="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-brand-500 text-sm font-bold text-white">${h(initials(name))}</div>
+        <div class="min-w-0">
+          <div class="truncate text-sm font-semibold" id="shell-name">${h(name)}</div>
+          <div class="truncate text-xs text-slate-500">${h(u.email)}</div>
+        </div>
+        <nav class="ml-6 hidden gap-1 md:flex">${nav}</nav>
+        <span id="sub-chip" class="hidden ml-auto" role="button" tabindex="0" title="Your subscription"></span>
+        <button class="btn btn-ghost btn-sm ${isAdmin ? 'ml-auto' : ''}" id="logout">Log out</button>
+      </div>
+      <nav class="flex gap-1 overflow-x-auto px-3 pb-2 md:hidden">${nav}</nav>
+    </header>
+    <div id="sub-banner"></div>
+    <main id="view" class="mx-auto max-w-7xl p-4 pb-16"></main>
+    <footer class="pb-6 text-center text-xs text-slate-400">${h(CONFIG.APP_NAME)} · <button class="hover:underline" id="terms-link">Terms & Conditions</button></footer>`;
+  $$('[data-nav]').forEach(b => b.onclick = () => go(b.dataset.nav));
+  $('#logout').onclick = () => {
+    Api.call('logout', Session.token).catch(() => {}); Session.clear();
+    Object.assign(S, { draft: null, orders: null, fin: null, admin: null, sub: null, plans: [], warned: false, settings: {}, products: [] });
+    document.body.classList.remove('locked');
+    renderLogin('You are logged out.');
+  };
+  $('#terms-link').onclick = () => openTerms();
+  const chip = $('#sub-chip');
+  chip.onclick = () => go('settings');
+  chip.onkeydown = e => { if (e.key === 'Enter') go('settings'); };
+  renderSubBanner();
+}
+function go(view) {
+  S.view = view;
+  $$('[data-nav]').forEach(b => b.classList.toggle('active', b.dataset.nav === view));
+  const v = $('#view'); v.innerHTML = '';
+  ({ order: viewOrder, orders: viewOrders, inventory: viewInventory, finance: viewFinance, settings: viewSettings,
+     admin: viewAdmin, plans: viewPlans, adminSettings: viewAdminSettings }[view] || viewOrder)(v);
+  window.scrollTo(0, 0);
+}
+
+/* =====================================================================
+ * LOGIN / REGISTER
+ * ===================================================================== */
+function renderLogin(msg) {
+  const cfg = S.publicCfg || {}, canRegister = cfg.allowRegistration !== false && cfg.setUp !== false;
+  $('#app').innerHTML = `
+  <div class="flex min-h-screen items-center justify-center p-4">
+    <div class="w-full max-w-md">
+      <div class="mb-6 text-center">
+        <div class="mx-auto mb-3 grid h-14 w-14 place-items-center rounded-2xl bg-brand-500 text-white shadow-lg shadow-brand-500/30">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7l9-4 9 4-9 4-9-4z"/><path d="M3 7v10l9 4 9-4V7"/><path d="M12 11v10"/></svg>
+        </div>
+        <h1 class="text-2xl font-bold">${h(CONFIG.APP_NAME)}</h1>
+        <p class="text-sm text-slate-500">Live-selling inventory, orders and finances</p>
+      </div>
+      <div class="card p-5">
+        ${cfg.setUp === false ? '<div class="mb-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-800">The system is not set up yet. The owner must run <b>setup()</b> in the Apps Script editor.</div>' : ''}
+        ${msg ? `<div class="mb-4 rounded-lg bg-slate-100 p-3 text-sm text-slate-700">${h(msg)}</div>` : ''}
+        <div class="mb-4 flex rounded-lg bg-slate-100 p-1 ${canRegister ? '' : 'hidden'}">
+          <button class="seg active" data-tab="login">Log in</button>
+          <button class="seg" data-tab="register">Create account</button>
+        </div>
+        <form id="f-login" class="space-y-3">
+          <div><label class="label" for="l-email">Email</label><input id="l-email" class="input" type="email" autocomplete="username" required placeholder="you@store.com"></div>
+          <div><label class="label" for="l-pin">6-digit PIN</label><input id="l-pin" class="input tracking-[.4em]" type="password" inputmode="numeric" autocomplete="current-password" maxlength="6" pattern="\\d{6}" required placeholder="••••••"></div>
+          <button class="btn btn-primary w-full py-2.5" data-busy="Logging in…">Log in</button>
+          <p class="text-center text-xs text-slate-500">Forgot your PIN? Ask the administrator to reset it.</p>
+        </form>
+        <form id="f-reg" class="hidden space-y-3">
+          <div><label class="label" for="r-biz">Business / store name</label><input id="r-biz" class="input" required maxlength="80" placeholder="Bea's Closet"></div>
+          <div class="grid grid-cols-2 gap-3">
+            <div><label class="label" for="r-owner">Your name</label><input id="r-owner" class="input" required maxlength="80" placeholder="Bea Santos"></div>
+            <div><label class="label" for="r-phone">Phone</label><input id="r-phone" class="input" type="tel" maxlength="30" placeholder="0917 123 4567"></div>
+          </div>
+          <div><label class="label" for="r-email">Email</label><input id="r-email" class="input" type="email" required autocomplete="username" placeholder="you@store.com"></div>
+          <div class="grid grid-cols-2 gap-3">
+            <div><label class="label" for="r-pin">Choose a PIN</label><input id="r-pin" class="input tracking-[.4em]" type="password" inputmode="numeric" maxlength="6" required autocomplete="new-password" placeholder="••••••"></div>
+            <div><label class="label" for="r-pin2">Repeat PIN</label><input id="r-pin2" class="input tracking-[.4em]" type="password" inputmode="numeric" maxlength="6" required autocomplete="new-password" placeholder="••••••"></div>
+          </div>
+          ${cfg.trial ? `<div class="rounded-lg bg-brand-50 p-3 text-sm text-brand-800">Start with a <b>${cfg.trial.durationDays}-day ${h(cfg.trial.planName)}</b>${cfg.trial.maxProducts > 0 ? ` (up to ${cfg.trial.maxProducts} products)` : ''}. No payment needed to start.</div>` : ''}
+          <label class="flex items-start gap-2 text-sm text-slate-600"><input type="checkbox" id="r-terms" class="mt-0.5 h-4 w-4 shrink-0 accent-brand-500">
+            <span>I have read and agree to the <button type="button" class="font-semibold text-brand-700 hover:underline" id="r-terms-open">Terms & Conditions</button>, including data privacy, subscription billing, no refunds and service availability.</span></label>
+          <button class="btn btn-primary w-full py-2.5" data-busy="Creating your store…">Create account</button>
+          <p class="text-center text-xs text-slate-500">Your store and its Google Sheet are created right away.</p>
+        </form>
+      </div>
+      <p class="mt-4 text-center text-xs text-slate-400"><button class="hover:underline" id="l-terms">Terms & Conditions</button></p>
+    </div>
+  </div>`;
+  $('#l-terms').onclick = () => openTerms();
+  $('#r-terms-open').onclick = () => openTerms(() => { $('#r-terms').checked = true; });
+  $$('[data-tab]').forEach(b => b.onclick = () => {
+    $$('[data-tab]').forEach(x => x.classList.toggle('active', x === b));
+    $('#f-login').classList.toggle('hidden', b.dataset.tab !== 'login');
+    $('#f-reg').classList.toggle('hidden', b.dataset.tab !== 'register');
+  });
+  $('#f-login').onsubmit = e => {
+    e.preventDefault();
+    const email = $('#l-email').value.trim(), pin = $('#l-pin').value.trim();
+    if (!/^\d{6}$/.test(pin)) return toast('Your PIN is 6 digits.', 'error');
+    busy($('#f-login button[data-busy]'), Api.call('login', email, pin).then(startSession).catch(showErr));
+  };
+  $('#f-reg').onsubmit = e => {
+    e.preventDefault();
+    const d = { businessName: $('#r-biz').value, ownerName: $('#r-owner').value, phone: $('#r-phone').value, email: $('#r-email').value, pin: $('#r-pin').value.trim(), agreeTerms: $('#r-terms').checked };
+    if (!/^\d{6}$/.test(d.pin)) return toast('Your PIN must be exactly 6 digits.', 'error');
+    if (d.pin !== $('#r-pin2').value.trim()) return toast('The two PINs are different.', 'error');
+    if (!d.agreeTerms) { $('#r-terms').focus(); return toast('Please read and agree to the Terms & Conditions.', 'error'); }
+    busy($('#f-reg button[data-busy]'), Api.call('register', d).then(res => {
+      startSession(res);
+      toast(S.sub && !S.sub.locked ? `Welcome! Your store is ready: ${S.sub.planName}, ${subLabel(S.sub)}.` : 'Welcome! Your store is ready. Choose a plan to start selling.');
+    }).catch(showErr));
+  };
+}
+function startSession(res) {
+  Session.token = res.token; Session.user = res.user; Session.save();
+  S.warned = false;
+  applyBoot(res.boot);
+  App.enter();
+}
+
+/* =====================================================================
+ * NEW ORDER (live selling)
+ * ===================================================================== */
+function draftKey() { return 'mybizz_draft_' + (Session.user && Session.user.userId); }
+function newDraft() {
+  return { miner: { name: '', phone: '', email: '', address: '' }, items: [], discount: '', shippingFee: '', payType: 'unpaid', payAmount: '', payMethod: '', orderDate: todayStr(), notes: '' };
+}
+function loadDraft() {
+  if (S.draft) return S.draft;
+  try { S.draft = Object.assign(newDraft(), JSON.parse(LS.get(draftKey()) || 'null') || {}); } catch (e) { S.draft = newDraft(); }
+  return S.draft;
+}
+function saveDraft() { LS.set(draftKey(), JSON.stringify(S.draft)); }
+const productBySku = sku => S.products.find(p => p.sku === sku);
+function draftTotals(d) {
+  const subtotal = round2(d.items.reduce((s, it) => s + round2(num(it.unitPrice) * num(it.qty)), 0));
+  const discount = Math.min(Math.max(0, num(d.discount)), subtotal + Math.max(0, num(d.shippingFee)));
+  const total = round2(subtotal - discount + Math.max(0, num(d.shippingFee)));
+  const paid = d.payType === 'full' ? total : d.payType === 'partial' ? Math.min(Math.max(0, num(d.payAmount)), total) : 0;
+  return { subtotal, discount, total, paid: round2(paid), balance: round2(total - paid) };
+}
+
+function viewOrder(v) {
+  if (S.sub && S.sub.locked) {
+    v.innerHTML = `<div class="mx-auto max-w-xl py-6"><div class="card p-6 text-center">
+      <div class="mx-auto mb-3 grid h-12 w-12 place-items-center rounded-full bg-rose-100 text-rose-700"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></div>
+      <h1 class="text-lg font-bold">New orders are paused</h1>
+      <p class="mt-1 text-sm text-slate-500">${S.sub.planId ? `Your ${h(S.sub.planName)} plan ended on ${fmtDate(S.sub.expiryDate)}.` : 'Your account has no active plan yet.'} Your orders, inventory and finances are still here to view and print.</p>
+      <div class="mt-4 text-left">${renewalHTML()}</div>
+      <div class="mt-4 flex flex-wrap justify-center gap-2"><button class="btn btn-primary" id="lk-renew">See plans</button><button class="btn btn-secondary" id="lk-orders">View orders</button></div>
+    </div></div>`;
+    $('#lk-renew', v).onclick = openRenewal;
+    $('#lk-orders', v).onclick = () => go('orders');
+    return;
+  }
+  const d = loadDraft();
+  const methods = list(S.settings.paymentMethods || 'Cash, GCash, Bank Transfer, COD, Other');
+  v.innerHTML = `
+  <div class="mb-4 flex flex-wrap items-end justify-between gap-3">
+    <div><h1 class="text-xl font-bold">New order</h1><p class="text-sm text-slate-500">Add the miner's items, take the payment, print the invoice.</p></div>
+    <div class="flex gap-2"><button class="btn btn-secondary" id="o-refresh" title="Reload stock">Refresh stock</button><button class="btn btn-ghost" id="o-clear">Clear order</button></div>
+  </div>
+  <div class="grid grid-cols-1 gap-4 lg:grid-cols-5">
+    <section class="space-y-4 lg:col-span-3">
+      <div class="card">
+        <div class="card-h"><span class="card-t">Add items</span><span class="text-xs text-slate-500" id="pick-count"></span></div>
+        <div class="p-4">
+          <input id="pick-q" class="input" type="search" placeholder="Search item or SKU · Enter adds the first match" autocomplete="off">
+          <div id="pick-list" class="mt-3 max-h-[380px] space-y-1.5 overflow-y-auto pr-1"></div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-h"><span class="card-t">Order items</span><span class="text-xs text-slate-500" id="cart-count"></span></div>
+        <div id="cart"></div>
+      </div>
+    </section>
+    <section class="space-y-4 lg:col-span-2">
+      <div class="card">
+        <div class="card-h"><span class="card-t">Miner details</span></div>
+        <div class="space-y-3 p-4">
+          <div><label class="label" for="m-name">Name *</label><input id="m-name" class="input" data-m="name" maxlength="120" value="${h(d.miner.name)}" placeholder="Miner's name or handle"></div>
+          <div class="grid grid-cols-2 gap-3">
+            <div><label class="label" for="m-phone">Phone</label><input id="m-phone" class="input" data-m="phone" type="tel" maxlength="40" value="${h(d.miner.phone)}" placeholder="0917 123 4567"></div>
+            <div><label class="label" for="m-email">Email</label><input id="m-email" class="input" data-m="email" type="email" maxlength="120" value="${h(d.miner.email)}" placeholder="name@mail.com"></div>
+          </div>
+          <div><label class="label" for="m-addr">Shipping address</label><textarea id="m-addr" class="input" data-m="address" rows="2" maxlength="500" placeholder="House no., street, barangay, city, province">${h(d.miner.address)}</textarea></div>
+          <div class="grid grid-cols-2 gap-3">
+            <div><label class="label" for="o-date">Order date</label><input id="o-date" class="input" type="date" value="${h(d.orderDate || todayStr())}"></div>
+            <div><label class="label" for="o-notes">Notes</label><input id="o-notes" class="input" maxlength="1000" value="${h(d.notes)}" placeholder="Optional"></div>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-h"><span class="card-t">Payment</span></div>
+        <div class="space-y-3 p-4">
+          <div class="grid grid-cols-2 gap-3">
+            <div><label class="label" for="o-disc">Discount</label><input id="o-disc" class="input" type="number" min="0" step="0.01" value="${h(d.discount)}" placeholder="0.00"></div>
+            <div><label class="label" for="o-ship">Shipping fee</label><input id="o-ship" class="input" type="number" min="0" step="0.01" value="${h(d.shippingFee)}" placeholder="0.00"></div>
+          </div>
+          <div>
+            <span class="label">Payment status</span>
+            <div class="flex rounded-lg bg-slate-100 p-1" id="pay-seg">
+              <button class="seg" data-pay="unpaid">Unpaid</button><button class="seg" data-pay="partial">Down payment</button><button class="seg" data-pay="full">Full payment</button>
+            </div>
+          </div>
+          <div class="grid grid-cols-2 gap-3" id="pay-fields">
+            <div id="pay-amt-w"><label class="label" for="o-amt">Amount received</label><input id="o-amt" class="input" type="number" min="0" step="0.01" value="${h(d.payAmount)}" placeholder="0.00"></div>
+            <div id="pay-meth-w"><label class="label" for="o-meth">Method</label>
+              <select id="o-meth" class="input"><option value="">Choose…</option>${methods.map(m => `<option ${m === d.payMethod ? 'selected' : ''}>${h(m)}</option>`).join('')}</select></div>
+          </div>
+          <div id="totals" class="rounded-lg bg-slate-50 p-3 text-sm"></div>
+          <button class="btn btn-primary w-full py-3 text-base" id="o-save" data-busy="Saving order…">Save order and print invoice</button>
+        </div>
+      </div>
+    </section>
+  </div>`;
+
+  const q = $('#pick-q', v);
+  q.oninput = () => renderPickList();
+  q.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); const first = $('#pick-list [data-add]'); if (first) { addToCart(first.dataset.add); q.select(); } } };
+  $('#pick-list', v).onclick = e => { const b = e.target.closest('[data-add]'); if (b) addToCart(b.dataset.add); };
+  $$('[data-m]', v).forEach(i => i.oninput = () => { d.miner[i.dataset.m] = i.value; saveDraft(); });
+  $('#o-date', v).onchange = e => { d.orderDate = e.target.value; saveDraft(); };
+  $('#o-notes', v).oninput = e => { d.notes = e.target.value; saveDraft(); };
+  $('#o-disc', v).oninput = e => { d.discount = e.target.value; saveDraft(); renderTotals(); };
+  $('#o-ship', v).oninput = e => { d.shippingFee = e.target.value; saveDraft(); renderTotals(); };
+  $('#o-amt', v).oninput = e => { d.payAmount = e.target.value; saveDraft(); renderTotals(); };
+  $('#o-meth', v).onchange = e => { d.payMethod = e.target.value; saveDraft(); };
+  $$('[data-pay]', v).forEach(b => b.onclick = () => { d.payType = b.dataset.pay; saveDraft(); renderPay(); renderTotals(); });
+  $('#o-clear', v).onclick = async () => {
+    if (d.items.length && !(await confirmBox('Clear this order?', 'The items and miner details you entered will be removed.', 'Clear', true))) return;
+    S.draft = newDraft(); saveDraft(); go('order');
+  };
+  $('#o-refresh', v).onclick = e => busy(e.currentTarget, Api.authed('listProducts').then(p => { S.products = p; renderPickList(); renderCart(); toast('Stock refreshed'); }).catch(showErr));
+  $('#o-save', v).onclick = e => saveOrder(e.currentTarget);
+  renderPay(); renderPickList(); renderCart(); renderTotals();
+}
+function renderPay() {
+  const d = S.draft;
+  $$('[data-pay]').forEach(b => b.classList.toggle('active', b.dataset.pay === d.payType));
+  $('#pay-fields').classList.toggle('hidden', d.payType === 'unpaid');
+  $('#pay-amt-w').classList.toggle('hidden', d.payType !== 'partial');
+  $('#pay-meth-w').classList.toggle('col-span-2', d.payType === 'full');
+}
+function renderPickList() {
+  const box = $('#pick-list'); if (!box) return;
+  const d = S.draft, inCart = new Set(d.items.map(i => i.sku)), q = ($('#pick-q').value || '').trim().toLowerCase();
+  const avail = S.products.filter(p => p.status === 'Active' && p.stock > 0 && !inCart.has(p.sku));
+  const shown = avail.filter(p => !q || [p.name, p.variation, p.sku].join(' ').toLowerCase().includes(q));
+  $('#pick-count').textContent = `${avail.length} available`;
+  if (!shown.length) {
+    box.innerHTML = `<div class="rounded-lg border border-dashed border-slate-200 p-6 text-center text-sm text-slate-500">${
+      !S.products.length ? 'No products yet. Add them in <b>Inventory</b>.' : q ? 'No available item matches your search.' : 'Every available item is already in this order.'}</div>`;
+    return;
+  }
+  box.innerHTML = shown.slice(0, 80).map(p => `
+    <button data-add="${h(p.sku)}" class="flex w-full items-center gap-3 rounded-lg border border-slate-200 bg-white p-2 text-left hover:border-brand-500 hover:bg-brand-50/50">
+      ${thumb(p.imageUrl, 'h-11 w-11')}
+      <span class="min-w-0 flex-1">
+        <span class="block truncate text-sm font-semibold">${h(p.name)}</span>
+        <span class="block truncate text-xs text-slate-500">${h(variantName(p) || 'No variation')} · ${h(p.sku)}</span>
+      </span>
+      <span class="text-right">
+        <span class="block text-sm font-semibold">${money(p.price)}</span>
+        <span class="block text-xs ${p.stock <= 2 ? 'text-amber-600 font-semibold' : 'text-slate-500'}">${p.stock} left</span>
+      </span>
+      <span class="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-brand-500 text-lg font-bold text-white">+</span>
+    </button>`).join('') + (shown.length > 80 ? `<p class="py-2 text-center text-xs text-slate-500">Showing 80 of ${shown.length}. Type to narrow the list.</p>` : '');
+}
+function addToCart(sku) {
+  const p = productBySku(sku); if (!p || p.stock < 1) return;
+  if (S.draft.items.some(i => i.sku === sku)) return;
+  S.draft.items.push({ sku, qty: 1, unitPrice: p.price });
+  saveDraft(); renderPickList(); renderCart(); renderTotals();
+}
+function renderCart() {
+  const box = $('#cart'); if (!box) return;
+  const d = S.draft;
+  $('#cart-count').textContent = d.items.length ? `${d.items.reduce((s, i) => s + num(i.qty), 0)} pcs` : '';
+  if (!d.items.length) { box.innerHTML = '<div class="p-6 text-center text-sm text-slate-500">Pick items above. Each item leaves the list once it is in the order.</div>'; return; }
+  box.innerHTML = `<div class="divide-y divide-slate-100">${d.items.map((it, i) => {
+    const p = productBySku(it.sku), max = p ? p.stock : 0, warn = !p ? 'No longer available' : max < num(it.qty) ? `Only ${max} left` : '';
+    return `<div class="px-4 py-3" data-row="${i}">
+      <div class="flex items-center gap-3">
+        ${thumb(p && p.imageUrl, 'h-10 w-10')}
+        <div class="min-w-0 flex-1">
+          <div class="truncate text-sm font-semibold">${h(p ? p.name : it.sku)}</div>
+          <div class="truncate text-xs text-slate-500">${h(p ? (variantName(p) || 'No variation') : '')} ${warn ? `<span class="font-semibold text-rose-600">· ${h(warn)}</span>` : `· ${max} in stock`}</div>
+        </div>
+        <button class="btn btn-ghost btn-sm text-rose-600" data-rm="${i}" aria-label="Remove ${h(p ? p.name : it.sku)}">✕</button>
+      </div>
+      <div class="mt-2 flex items-center gap-2 pl-[52px]">
+        <label class="w-20"><span class="sr-only">Quantity</span><input class="input px-2 text-center" type="number" min="1" max="${max}" step="1" value="${h(it.qty)}" data-qty="${i}"></label>
+        <span class="text-xs text-slate-400">×</span>
+        <label class="w-28"><span class="sr-only">Unit price</span><input class="input px-2 text-right" type="number" min="0" step="0.01" value="${h(it.unitPrice)}" data-price="${i}"></label>
+        <div class="ml-auto text-right text-sm font-semibold" data-line="${i}">${money(num(it.qty) * num(it.unitPrice))}</div>
+      </div>
+    </div>`; }).join('')}</div>`;
+  $$('[data-qty]', box).forEach(inp => inp.oninput = () => {
+    const i = +inp.dataset.qty, p = productBySku(d.items[i].sku), q = Math.max(1, Math.floor(num(inp.value) || 1));
+    d.items[i].qty = p ? Math.min(q, Math.max(1, p.stock)) : q;
+    if (p && q > p.stock) { inp.value = d.items[i].qty; toast(`Only ${p.stock} in stock.`, 'warn'); }
+    $(`[data-line="${i}"]`, box).textContent = money(d.items[i].qty * num(d.items[i].unitPrice));
+    saveDraft(); renderTotals(); $('#cart-count').textContent = `${d.items.reduce((s, x) => s + num(x.qty), 0)} pcs`;
+  });
+  $$('[data-price]', box).forEach(inp => inp.oninput = () => {
+    const i = +inp.dataset.price; d.items[i].unitPrice = inp.value;
+    $(`[data-line="${i}"]`, box).textContent = money(num(d.items[i].qty) * num(inp.value));
+    saveDraft(); renderTotals();
+  });
+  $$('[data-rm]', box).forEach(b => b.onclick = () => { d.items.splice(+b.dataset.rm, 1); saveDraft(); renderCart(); renderPickList(); renderTotals(); });
+}
+function renderTotals() {
+  const box = $('#totals'); if (!box) return;
+  const t = draftTotals(S.draft);
+  box.innerHTML = `
+    <div class="flex justify-between py-0.5"><span class="text-slate-500">Subtotal</span><span>${money(t.subtotal)}</span></div>
+    ${t.discount ? `<div class="flex justify-between py-0.5"><span class="text-slate-500">Discount</span><span>−${money(t.discount)}</span></div>` : ''}
+    ${num(S.draft.shippingFee) ? `<div class="flex justify-between py-0.5"><span class="text-slate-500">Shipping</span><span>${money(S.draft.shippingFee)}</span></div>` : ''}
+    <div class="mt-1 flex justify-between border-t border-slate-200 pt-2 text-base font-bold"><span>Total</span><span>${money(t.total)}</span></div>
+    <div class="flex justify-between py-0.5"><span class="text-slate-500">Paid now</span><span>${money(t.paid)}</span></div>
+    <div class="flex justify-between py-0.5 font-semibold ${t.balance > 0 ? 'text-rose-700' : 'text-emerald-700'}"><span>Balance due</span><span>${money(t.balance)}</span></div>`;
+}
+function saveOrder(btn) {
+  const d = S.draft, t = draftTotals(d);
+  if (!d.miner.name.trim()) { $('#m-name').focus(); return toast("Enter the miner's name.", 'error'); }
+  if (!d.items.length) return toast('Add at least one item.', 'error');
+  if (d.payType === 'partial' && !(num(d.payAmount) > 0)) { $('#o-amt').focus(); return toast('Enter the down payment amount.', 'error'); }
+  if (d.payType === 'partial' && num(d.payAmount) >= t.total) return toast('That covers the whole total. Choose "Full payment" instead.', 'warn');
+  if (d.payType !== 'unpaid' && !d.payMethod) { $('#o-meth').focus(); return toast('Choose the payment method.', 'error'); }
+  const payload = {
+    miner: d.miner, orderDate: d.orderDate, notes: d.notes, discount: num(d.discount), shippingFee: num(d.shippingFee),
+    items: d.items.map(i => ({ sku: i.sku, qty: num(i.qty), unitPrice: i.unitPrice === '' ? null : num(i.unitPrice) })),
+    payment: { type: d.payType, amount: num(d.payAmount), method: d.payMethod }
+  };
+  busy(btn, Api.authed('createOrder', payload).then(res => {
+    S.products = res.products; S.draft = newDraft(); saveDraft(); S.orders = null; S.fin = null;
+    go('order');
+    toast(`Order ${res.order.invoiceNo} saved`);
+    openInvoice(res);
+  }).catch(e => {
+    if (e.code === 'STOCK') Api.authed('listProducts').then(p => { S.products = p; renderPickList(); renderCart(); }).catch(() => {});
+    showErr(e);
+  }));
+}
+
+/* =====================================================================
+ * INVOICE (print modal: 80 mm thermal or A4)
+ * ===================================================================== */
+function invoiceHTML(b, fmt) {
+  const st = S.settings, o = b.order, items = b.items || [];
+  const status = o.orderStatus === 'Cancelled' ? 'CANCELLED' : (o.paymentStatus || 'Unpaid').toUpperCase();
+  const cls = o.orderStatus === 'Cancelled' ? 'cancelled' : (o.paymentStatus || 'unpaid').toLowerCase();
+  const lastPay = (b.payments || []).filter(p => p.type === 'Income').slice(-1)[0];
+  const method = o.paymentMethod || (lastPay && lastPay.method) || '';
+  if (fmt === 'thermal') {
+    return `<div class="inv inv-thermal">
+      ${st.logoUrl ? `<img class="logo" src="${h(st.logoUrl)}" alt="" referrerpolicy="no-referrer">` : ''}
+      <h1>${h(st.storeName || CONFIG.APP_NAME)}</h1>
+      <div class="c mut">${h(st.storeAddress || '')}${st.storeAddress && st.storePhone ? '<br>' : ''}${h(st.storePhone || '')}</div>
+      <div class="hr"></div>
+      <table><tr><td>Invoice</td><td class="r b">${h(o.invoiceNo)}</td></tr><tr><td>Date</td><td class="r">${fmtDate(o.orderDate)}</td></tr></table>
+      <div class="hr"></div>
+      <div class="b">${h(o.minerName)}</div>
+      ${o.phone ? `<div>${h(o.phone)}</div>` : ''}${o.email ? `<div>${h(o.email)}</div>` : ''}${o.address ? `<div>${h(o.address)}</div>` : ''}
+      <div class="hr"></div>
+      <table>${items.map(i => `<tr><td colspan="2">${h(i.productName)}${i.variation ? ' <span class="mut">(' + h(i.variation) + ')</span>' : ''}</td></tr>
+        <tr><td class="mut">${i.qty} x ${money(i.unitPrice)}</td><td class="r">${money(i.lineTotal)}</td></tr>`).join('')}</table>
+      <div class="hr"></div>
+      <table class="tot">
+        <tr><td>Subtotal</td><td class="r">${money(o.subtotal)}</td></tr>
+        ${o.discount ? `<tr><td>Discount</td><td class="r">-${money(o.discount)}</td></tr>` : ''}
+        ${o.shippingFee ? `<tr><td>Shipping</td><td class="r">${money(o.shippingFee)}</td></tr>` : ''}
+        <tr class="big"><td>TOTAL</td><td class="r">${money(o.total)}</td></tr>
+        <tr><td>Paid${method ? ' (' + h(method) + ')' : ''}</td><td class="r">${money(o.amountPaid)}</td></tr>
+        <tr class="big"><td>BALANCE</td><td class="r">${money(o.balance)}</td></tr>
+      </table>
+      <div class="stamp">${h(status)}</div>
+      ${o.notes ? `<div class="mut">${h(o.notes)}</div>` : ''}
+      <div class="hr"></div>
+      <div class="c">${h(st.invoiceFooter || 'Thank you!')}</div><div class="c mut" style="margin-top:4px;font-size:9px">Powered by ${h(CONFIG.APP_NAME)}</div>
+    </div>`;
+  }
+  return `<div class="inv inv-a4">
+    <div class="top">
+      <div>
+        ${st.logoUrl ? `<img class="logo" src="${h(st.logoUrl)}" alt="" referrerpolicy="no-referrer">` : ''}
+        <h1>${h(st.storeName || CONFIG.APP_NAME)}</h1>
+        <div class="mut">${h(st.storeAddress || '')}</div>
+        <div class="mut">${[st.storePhone, st.storeEmail].filter(Boolean).map(h).join(' · ')}</div>
+      </div>
+      <div>
+        <div class="ttl">INVOICE</div>
+        <table style="width:auto;margin-left:auto"><tr><td class="mut" style="padding-right:12px">Invoice no.</td><td class="b r">${h(o.invoiceNo)}</td></tr>
+          <tr><td class="mut" style="padding-right:12px">Order date</td><td class="r">${fmtDate(o.orderDate)}</td></tr>
+          <tr><td class="mut" style="padding-right:12px">Order ID</td><td class="r">${h(o.orderId)}</td></tr></table>
+      </div>
+    </div>
+    <div class="meta">
+      <div class="box"><h3>Bill / ship to</h3><div class="b">${h(o.minerName)}</div>
+        ${o.address ? `<div style="white-space:pre-line">${h(o.address)}</div>` : ''}
+        <div class="mut">${[o.phone, o.email].filter(Boolean).map(h).join(' · ')}</div></div>
+      <div class="box" style="text-align:right"><h3>Payment status</h3>
+        <div class="stamp ${cls}">${h(status)}</div>
+        ${method ? `<div class="mut" style="margin-top:8px">Method: ${h(method)}</div>` : ''}</div>
+    </div>
+    <table class="items"><thead><tr><th style="width:44%">Item</th><th>Variation</th><th class="r">Qty</th><th class="r">Unit price</th><th class="r">Amount</th></tr></thead>
+      <tbody>${items.map(i => `<tr><td><b>${h(i.productName)}</b><div class="mut" style="font-size:11px">${h(i.sku)}</div></td><td>${h(i.variation || '—')}</td>
+        <td class="r">${i.qty}</td><td class="r">${money(i.unitPrice)}</td><td class="r">${money(i.lineTotal)}</td></tr>`).join('')}</tbody></table>
+    <table class="sum">
+      <tr><td class="mut">Subtotal</td><td class="r">${money(o.subtotal)}</td></tr>
+      ${o.discount ? `<tr><td class="mut">Discount</td><td class="r">-${money(o.discount)}</td></tr>` : ''}
+      ${o.shippingFee ? `<tr><td class="mut">Shipping fee</td><td class="r">${money(o.shippingFee)}</td></tr>` : ''}
+      <tr class="big"><td>Total</td><td class="r">${money(o.total)}</td></tr>
+      <tr><td class="mut">Amount paid</td><td class="r">${money(o.amountPaid)}</td></tr>
+      <tr><td class="b">Balance due</td><td class="r b">${money(o.balance)}</td></tr>
+    </table>
+    ${(b.payments || []).filter(p => p.type === 'Income').length ? `<div style="margin-top:16px"><div class="b" style="font-size:11px;text-transform:uppercase;letter-spacing:1px;color:#0f9aa8">Payments received</div>
+      ${(b.payments || []).filter(p => p.type === 'Income').map(p => `<div class="mut">${fmtDate(p.date)} · ${h(p.category)} · ${h(p.method)} · ${money(p.amount)}</div>`).join('')}</div>` : ''}
+    ${o.notes ? `<div style="margin-top:12px" class="mut">Notes: ${h(o.notes)}</div>` : ''}
+    <div class="foot">${h(st.invoiceFooter || 'Thank you for your order!')}<div style="margin-top:6px;font-size:10px;color:#94a3b8">Powered by ${h(CONFIG.APP_NAME)}</div></div>
+  </div>`;
+}
+function openInvoice(bundle) {
+  let fmt = LS.get('mybizz_inv_fmt') || 'thermal';
+  const m = openModal({ title: 'Invoice ' + bundle.order.invoiceNo, size: 'lg',
+    body: `<div class="mb-3 flex rounded-lg bg-slate-100 p-1 sm:w-80"><button class="seg" data-fmt="thermal">Thermal 80 mm</button><button class="seg" data-fmt="a4">A4</button></div>
+           <div class="overflow-auto rounded-lg bg-slate-200 p-4"><div id="inv-prev" class="mx-auto w-max bg-white shadow"></div></div>`,
+    footer: `<button class="btn btn-secondary" data-close>Close</button><button class="btn btn-primary" data-print>Print</button>` });
+  const draw = () => { $$('[data-fmt]', m.el).forEach(b => b.classList.toggle('active', b.dataset.fmt === fmt)); $('#inv-prev', m.el).innerHTML = invoiceHTML(bundle, fmt); };
+  $$('[data-fmt]', m.el).forEach(b => b.onclick = () => { fmt = b.dataset.fmt; LS.set('mybizz_inv_fmt', fmt); draw(); });
+  $('[data-close]', m.el).onclick = () => m.close();
+  $('[data-print]', m.el).onclick = () => printInvoice(invoiceHTML(bundle, fmt), fmt);
+  draw();
+}
+function printInvoice(html, fmt) {
+  $('#print-root').innerHTML = html;
+  $('#page-style').textContent = fmt === 'thermal' ? '@page { size: 80mm auto; margin: 2mm; }' : '@page { size: A4; margin: 10mm; }';
+  document.body.classList.add('printing');
+  const done = () => { document.body.classList.remove('printing'); $('#print-root').innerHTML = ''; $('#page-style').textContent = ''; };
+  window.addEventListener('afterprint', done, { once: true });
+  setTimeout(() => { window.print(); setTimeout(() => { if (document.body.classList.contains('printing')) done(); }, 1000); }, 120);
+}
+
+/* =====================================================================
+ * ORDERS
+ * ===================================================================== */
+function viewOrders(v) {
+  const f = S.ordersFilter || (S.ordersFilter = { from: addDays(todayStr(), -29), to: todayStr(), status: '', q: '' });
+  v.innerHTML = `
+  <div class="mb-4"><h1 class="text-xl font-bold">Orders</h1><p class="text-sm text-slate-500">Open an order to record payments, print its invoice or cancel it.</p></div>
+  <div class="card mb-4 p-4">
+    <form id="of" class="grid grid-cols-2 gap-3 md:grid-cols-5 md:items-end">
+      <div><label class="label" for="of-from">From</label><input id="of-from" type="date" class="input" value="${h(f.from)}"></div>
+      <div><label class="label" for="of-to">To</label><input id="of-to" type="date" class="input" value="${h(f.to)}"></div>
+      <div><label class="label" for="of-st">Status</label><select id="of-st" class="input">
+        ${[['', 'All active'], ['Unpaid', 'Unpaid'], ['Partial', 'Partial'], ['Paid', 'Paid'], ['Cancelled', 'Cancelled']].map(([k, l]) => `<option value="${k}" ${f.status === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      <div><label class="label" for="of-q">Search</label><input id="of-q" class="input" type="search" value="${h(f.q)}" placeholder="Miner, invoice, phone"></div>
+      <button class="btn btn-primary col-span-2 md:col-span-1" data-busy="Loading…">Show orders</button>
+    </form>
+  </div>
+  <div class="card overflow-hidden"><div id="o-list"><div class="p-8 text-center text-sm text-slate-500">Loading…</div></div></div>`;
+  $('#of', v).onsubmit = e => {
+    e.preventDefault();
+    Object.assign(f, { from: $('#of-from').value, to: $('#of-to').value, status: $('#of-st').value, q: $('#of-q').value.trim() });
+    busy($('#of button'), loadOrders());
+  };
+  loadOrders();
+}
+function loadOrders() {
+  const f = S.ordersFilter;
+  return Api.authed('listOrders', f).then(rows => { S.orders = rows; renderOrderList(); }).catch(e => { showErr(e); const b = $('#o-list'); if (b) b.innerHTML = `<div class="p-8 text-center text-sm text-rose-600">${h(e.message)}</div>`; });
+}
+function renderOrderList() {
+  const box = $('#o-list'); if (!box) return;
+  const rows = S.orders || [];
+  if (!rows.length) { box.innerHTML = '<div class="p-8 text-center text-sm text-slate-500">No orders in this period.</div>'; return; }
+  const active = rows.filter(o => o.orderStatus !== 'Cancelled');
+  const sum = k => active.reduce((s, o) => s + num(o[k]), 0);
+  box.innerHTML = `<div class="overflow-x-auto"><table class="min-w-full divide-y divide-slate-100">
+    <thead class="bg-slate-50"><tr><th class="th">Invoice</th><th class="th">Date</th><th class="th">Miner</th><th class="th text-right">Pcs</th><th class="th text-right">Total</th><th class="th text-right">Paid</th><th class="th text-right">Balance</th><th class="th">Status</th></tr></thead>
+    <tbody class="divide-y divide-slate-100">${rows.map(o => `<tr class="cursor-pointer hover:bg-brand-50/40 ${o.orderStatus === 'Cancelled' ? 'opacity-60' : ''}" data-open="${h(o.orderId)}">
+      <td class="td font-semibold text-brand-700">${h(o.invoiceNo)}</td><td class="td whitespace-nowrap">${fmtDate(o.orderDate)}</td>
+      <td class="td"><div class="font-medium">${h(o.minerName)}</div><div class="text-xs text-slate-500">${h(o.phone)}</div></td>
+      <td class="td text-right">${o.itemCount}</td><td class="td text-right">${money(o.total)}</td><td class="td text-right">${money(o.amountPaid)}</td>
+      <td class="td text-right font-semibold ${o.balance > 0 && o.orderStatus !== 'Cancelled' ? 'text-rose-700' : ''}">${money(o.balance)}</td><td class="td">${payBadge(o)}</td></tr>`).join('')}</tbody>
+    <tfoot class="bg-slate-50 text-sm font-semibold"><tr><td class="td" colspan="4">${active.length} active order${active.length === 1 ? '' : 's'}</td>
+      <td class="td text-right">${money(sum('total'))}</td><td class="td text-right">${money(sum('amountPaid'))}</td><td class="td text-right">${money(sum('balance'))}</td><td></td></tr></tfoot>
+  </table></div>`;
+  box.onclick = e => { const r = e.target.closest('[data-open]'); if (r) openOrder(r.dataset.open); };
+}
+function openOrder(orderId) {
+  const m = openModal({ title: 'Order', size: 'lg', body: '<div class="p-8 text-center text-sm text-slate-500">Loading…</div>' });
+  Api.authed('getOrder', orderId).then(b => drawOrder(m, b)).catch(e => { m.close(); showErr(e); });
+}
+function drawOrder(m, b) {
+  const o = b.order, methods = list(S.settings.paymentMethods || 'Cash, GCash, Bank Transfer, COD, Other'), open = o.orderStatus !== 'Cancelled' && o.balance > 0;
+  $('.m-title', m.el).textContent = `Order ${o.invoiceNo}`;
+  m.body.innerHTML = `
+    <div class="mb-4 flex flex-wrap items-center gap-2">${payBadge(o)}<span class="text-sm text-slate-500">${fmtDate(o.orderDate)} · ${h(o.orderId)}</span></div>
+    <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+      <div class="rounded-lg bg-slate-50 p-3 text-sm">
+        <div class="label">Miner</div><div class="font-semibold">${h(o.minerName)}</div>
+        <div class="text-slate-600">${[o.phone, o.email].filter(Boolean).map(h).join(' · ') || '—'}</div>
+        <div class="whitespace-pre-line text-slate-600">${h(o.address)}</div>
+      </div>
+      <div class="rounded-lg bg-slate-50 p-3 text-sm">
+        <div class="flex justify-between"><span class="text-slate-500">Subtotal</span><span>${money(o.subtotal)}</span></div>
+        ${o.discount ? `<div class="flex justify-between"><span class="text-slate-500">Discount</span><span>−${money(o.discount)}</span></div>` : ''}
+        ${o.shippingFee ? `<div class="flex justify-between"><span class="text-slate-500">Shipping</span><span>${money(o.shippingFee)}</span></div>` : ''}
+        <div class="flex justify-between font-bold"><span>Total</span><span>${money(o.total)}</span></div>
+        <div class="flex justify-between"><span class="text-slate-500">Paid</span><span>${money(o.amountPaid)}</span></div>
+        <div class="flex justify-between font-semibold ${o.balance > 0 ? 'text-rose-700' : 'text-emerald-700'}"><span>Balance</span><span>${money(o.balance)}</span></div>
+      </div>
+    </div>
+    <div class="mt-4 overflow-x-auto rounded-lg border border-slate-200"><table class="min-w-full divide-y divide-slate-100 text-sm">
+      <thead class="bg-slate-50"><tr><th class="th">Item</th><th class="th text-right">Qty</th><th class="th text-right">Price</th><th class="th text-right">Amount</th></tr></thead>
+      <tbody class="divide-y divide-slate-100">${b.items.map(i => `<tr><td class="td"><div class="font-medium">${h(i.productName)}</div><div class="text-xs text-slate-500">${h(i.variation || 'No variation')} · ${h(i.sku)}</div></td>
+        <td class="td text-right">${i.qty}</td><td class="td text-right">${money(i.unitPrice)}</td><td class="td text-right">${money(i.lineTotal)}</td></tr>`).join('')}</tbody></table></div>
+    <div class="mt-4"><div class="label">Payments and refunds</div>
+      ${b.payments.length ? `<div class="divide-y divide-slate-100 rounded-lg border border-slate-200">${b.payments.map(p => `<div class="flex items-center justify-between gap-2 px-3 py-2 text-sm">
+        <span><span class="font-medium">${h(p.category)}</span> <span class="text-slate-500">· ${fmtDate(p.date)} · ${h(p.method)}</span></span>
+        <span class="font-semibold ${p.type === 'Expense' ? 'text-rose-700' : 'text-emerald-700'}">${p.type === 'Expense' ? '−' : ''}${money(p.amount)}</span></div>`).join('')}</div>`
+        : '<p class="text-sm text-slate-500">No payment yet.</p>'}
+    </div>
+    ${o.notes ? `<p class="mt-3 text-sm text-slate-500">Notes: ${h(o.notes)}</p>` : ''}
+    ${open ? `<form id="pay-f" class="mt-4 rounded-lg border border-brand-200 bg-brand-50/50 p-3">
+      <div class="mb-2 text-sm font-semibold text-brand-800">Record a payment</div>
+      <div class="grid grid-cols-2 gap-3 md:grid-cols-4 md:items-end">
+        <div><label class="label" for="p-amt">Amount</label><input id="p-amt" class="input" type="number" step="0.01" min="0.01" max="${o.balance}" value="${o.balance}"></div>
+        <div><label class="label" for="p-meth">Method</label><select id="p-meth" class="input"><option value="">Choose…</option>${methods.map(x => `<option ${x === o.paymentMethod ? 'selected' : ''}>${h(x)}</option>`).join('')}</select></div>
+        <div><label class="label" for="p-date">Date</label><input id="p-date" class="input" type="date" value="${todayStr()}"></div>
+        <button class="btn btn-primary" data-busy="Saving…" data-w>Add payment</button>
+      </div></form>` : ''}`;
+  m.setFooter(`${o.orderStatus !== 'Cancelled' ? '<button class="btn btn-danger mr-auto" data-cancel data-w>Cancel order</button>' : ''}
+    <button class="btn btn-secondary" data-close>Close</button><button class="btn btn-primary" data-inv>Print invoice</button>`);
+  $('[data-close]', m.el).onclick = () => m.close();
+  $('[data-inv]', m.el).onclick = () => openInvoice(b);
+  const pf = $('#pay-f', m.el);
+  if (pf) pf.onsubmit = e => {
+    e.preventDefault();
+    const amt = num($('#p-amt', m.el).value), meth = $('#p-meth', m.el).value;
+    if (!(amt > 0)) return toast('Enter the amount received.', 'error');
+    if (amt > o.balance + 0.004) return toast(`That is more than the balance of ${money(o.balance)}.`, 'error');
+    if (!meth) return toast('Choose the payment method.', 'error');
+    busy($('button', pf), Api.authed('addPayment', o.orderId, { amount: amt, method: meth, date: $('#p-date', m.el).value }).then(nb => {
+      toast(`Payment of ${money(amt)} recorded`); S.fin = null; drawOrder(m, nb); refreshOrderRow(nb.order);
+    }).catch(showErr));
+  };
+  const cb = $('[data-cancel]', m.el);
+  if (cb) cb.onclick = () => cancelOrderFlow(m, b);
+}
+function refreshOrderRow(order) {
+  if (!S.orders) return;
+  const i = S.orders.findIndex(x => x.orderId === order.orderId);
+  if (i >= 0) { S.orders[i] = Object.assign({}, S.orders[i], order); renderOrderList(); }
+}
+function cancelOrderFlow(parent, b) {
+  const o = b.order;
+  const m = openModal({ title: `Cancel ${o.invoiceNo}?`, size: 'sm',
+    body: `<p class="mb-3 text-sm text-slate-600">The order stays in your records, marked as cancelled.</p>
+      <label class="mb-2 flex items-start gap-2 text-sm"><input type="checkbox" id="c-restock" checked class="mt-0.5 h-4 w-4 accent-brand-500"> Put the items back in stock</label>
+      ${o.amountPaid > 0 ? `<label class="flex items-start gap-2 text-sm"><input type="checkbox" id="c-refund" class="mt-0.5 h-4 w-4 accent-brand-500"> I returned ${money(o.amountPaid)} to the miner (record it as a Refund expense)</label>` : ''}`,
+    footer: `<button class="btn btn-secondary" data-no>Keep order</button><button class="btn btn-danger" data-yes data-busy="Cancelling…">Cancel order</button>` });
+  $('[data-no]', m.el).onclick = () => m.close();
+  $('[data-yes]', m.el).onclick = e => busy(e.currentTarget, Api.authed('cancelOrder', o.orderId, { restock: $('#c-restock', m.el).checked, refund: !!($('#c-refund', m.el) || {}).checked })
+    .then(nb => { if (nb.products) S.products = nb.products; S.fin = null; m.close(); drawOrder(parent, nb); refreshOrderRow(nb.order); toast('Order cancelled'); })
+    .catch(showErr));
+}
+
+/* =====================================================================
+ * INVENTORY
+ * ===================================================================== */
+function groupProducts(rows) {
+  const map = new Map();
+  rows.forEach(p => {
+    if (!map.has(p.productId)) map.set(p.productId, { productId: p.productId, name: p.name, basePrice: p.basePrice, imageUrl: p.imageUrl, imageFileId: p.imageFileId, updated: p.updated, variants: [] });
+    const g = map.get(p.productId); g.variants.push(p); if (p.updated > g.updated) g.updated = p.updated;
+  });
+  return Array.from(map.values()).map(g => Object.assign(g, { stock: g.variants.reduce((s, x) => s + x.stock, 0),
+    minPrice: Math.min(...g.variants.map(x => x.price)), maxPrice: Math.max(...g.variants.map(x => x.price)) }));
+}
+let invFilter = { q: '', show: 'all' };
+/** Products used vs the plan's limit (max 0 = unlimited). */
+function productUsage() {
+  const used = new Set(S.products.map(p => p.productId)).size;
+  if (S.sub) S.sub.productCount = used;
+  return { used, max: S.sub ? num(S.sub.maxProducts) : 0 };
+}
+function viewInventory(v) {
+  v.innerHTML = `
+  <div class="mb-4 flex flex-wrap items-end justify-between gap-3">
+    <div><h1 class="text-xl font-bold">Inventory</h1><p class="text-sm text-slate-500" id="inv-sum"></p></div>
+    <div class="flex gap-2"><button class="btn btn-secondary" id="inv-refresh">Refresh</button><button class="btn btn-primary" id="inv-add" data-w>+ Add product</button></div>
+  </div>
+  <div class="mb-4 flex flex-wrap gap-3">
+    <input id="inv-q" class="input max-w-sm flex-1" type="search" placeholder="Search products or SKU" value="${h(invFilter.q)}">
+    <div class="flex rounded-lg bg-slate-200/70 p-1">${[['all', 'All'], ['in', 'In stock'], ['low', 'Low (≤2)'], ['out', 'Sold out']].map(([k, l]) => `<button class="seg ${invFilter.show === k ? 'active' : ''}" data-show="${k}">${l}</button>`).join('')}</div>
+  </div>
+  <div id="inv-grid" class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3"></div>`;
+  $('#inv-q', v).oninput = e => { invFilter.q = e.target.value; renderInvGrid(); };
+  $$('[data-show]', v).forEach(b => b.onclick = () => { invFilter.show = b.dataset.show; $$('[data-show]', v).forEach(x => x.classList.toggle('active', x === b)); renderInvGrid(); });
+  $('#inv-add', v).onclick = () => {
+    const u = productUsage();
+    if (u.max && u.used >= u.max) return confirmBox('Product limit reached', `Your ${h(S.sub.planName)} plan allows up to <b>${plural(u.max, 'product')}</b> and you have ${u.used}. Archive a product you no longer sell, or upgrade your plan.`, 'See plans').then(ok => { if (ok) openRenewal(); });
+    productEditor(null);
+  };
+  $('#inv-refresh', v).onclick = e => busy(e.currentTarget, Api.authed('listProducts').then(p => { S.products = p; renderInvGrid(); }).catch(showErr));
+  $('#inv-grid', v).onclick = e => {
+    const b = e.target.closest('[data-act]'); if (!b) return;
+    const g = groupProducts(S.products).find(x => x.productId === b.dataset.id); if (!g) return;
+    if (b.dataset.act === 'edit') productEditor(g);
+    if (b.dataset.act === 'stock') stockEditor(g);
+    if (b.dataset.act === 'archive') archiveProduct(g);
+  };
+  renderInvGrid();
+}
+function renderInvGrid() {
+  const box = $('#inv-grid'); if (!box) return;
+  const groups = groupProducts(S.products).sort((a, b) => a.name.localeCompare(b.name));
+  const q = invFilter.q.trim().toLowerCase();
+  const shown = groups.filter(g => (!q || [g.name].concat(g.variants.map(x => x.sku + ' ' + x.variation)).join(' ').toLowerCase().includes(q))
+    && (invFilter.show === 'all' || (invFilter.show === 'in' && g.stock > 0) || (invFilter.show === 'out' && g.stock === 0) || (invFilter.show === 'low' && g.variants.some(x => x.stock > 0 && x.stock <= 2))));
+  const units = groups.reduce((s, g) => s + g.stock, 0), value = S.products.reduce((s, p) => s + p.stock * p.price, 0);
+  const u = productUsage();
+  $('#inv-sum').innerHTML = `${plural(groups.length, 'product')} · ${plural(S.products.length, 'SKU')} · ${units} pcs in stock · stock value ${money(value)}`
+    + (u.max ? ` · <span class="${u.used >= u.max ? 'font-semibold text-rose-700' : u.used >= u.max * 0.8 ? 'font-semibold text-amber-700' : ''}">plan limit ${u.used} / ${plural(u.max, 'product')}</span>` : '');
+  if (!shown.length) {
+    box.innerHTML = `<div class="card col-span-full p-10 text-center"><p class="mb-3 text-sm text-slate-500">${groups.length ? 'No product matches.' : 'Start your inventory with your first product.'}</p>${groups.length ? '' : '<button class="btn btn-primary" data-w onclick="productEditor(null)">+ Add product</button>'}</div>`;
+    return;
+  }
+  box.innerHTML = shown.map(g => `
+    <div class="card flex flex-col ${g.stock === 0 ? 'opacity-70' : ''}">
+      <div class="flex gap-3 p-3">
+        ${thumb(g.imageUrl, 'h-20 w-20')}
+        <div class="min-w-0 flex-1">
+          <div class="flex items-start justify-between gap-2"><div class="truncate font-semibold">${h(g.name)}</div>
+            ${g.stock === 0 ? '<span class="badge bg-slate-200 text-slate-700">Sold out</span>' : `<span class="badge bg-brand-50 text-brand-700">${g.stock} pcs</span>`}</div>
+          <div class="text-sm font-semibold text-brand-700">${g.minPrice === g.maxPrice ? money(g.minPrice) : money(g.minPrice) + ' – ' + money(g.maxPrice)}</div>
+          <div class="mt-1.5 flex flex-wrap gap-1">${g.variants.map(x => `<span title="${h(x.sku)}" class="rounded-md px-1.5 py-0.5 text-[11px] font-medium ${x.stock === 0 ? 'bg-slate-100 text-slate-400 line-through' : x.stock <= 2 ? 'bg-amber-50 text-amber-800' : 'bg-slate-100 text-slate-700'}">${h(x.variation || x.sku)} · ${x.stock}</span>`).join('')}</div>
+        </div>
+      </div>
+      <div class="mt-auto flex gap-1 border-t border-slate-100 p-2">
+        <button class="btn btn-ghost btn-sm flex-1" data-act="edit" data-id="${h(g.productId)}">Edit</button>
+        <button class="btn btn-ghost btn-sm flex-1" data-act="stock" data-id="${h(g.productId)}" data-w>Restock</button>
+        <button class="btn btn-ghost btn-sm flex-1 text-rose-600" data-act="archive" data-id="${h(g.productId)}" data-w>Archive</button>
+      </div>
+    </div>`).join('');
+}
+async function archiveProduct(g) {
+  if (!(await confirmBox(`Archive ${g.name}?`, 'It disappears from your inventory and the order list. Past orders keep it.', 'Archive', true))) return;
+  Api.authed('deleteProduct', g.productId).then(r => { S.products = r.products; renderInvGrid(); toast('Product archived'); }).catch(showErr);
+}
+function stockEditor(g) {
+  const m = openModal({ title: `Restock ${g.name}`, size: 'md',
+    body: `<p class="mb-3 text-sm text-slate-500">Type how many pieces arrived (or a negative number to remove damaged or lost pieces).</p>
+      <div class="divide-y divide-slate-100 rounded-lg border border-slate-200">${g.variants.map(x => `
+        <div class="flex items-center gap-3 px-3 py-2" data-sku="${h(x.sku)}">
+          <div class="min-w-0 flex-1"><div class="truncate text-sm font-medium">${h(x.variation || 'No variation')}</div><div class="text-xs text-slate-500">${h(x.sku)} · <span data-now>${x.stock}</span> in stock</div></div>
+          <input class="input w-24 text-center" type="number" step="1" placeholder="+0" aria-label="Change for ${h(x.variation || x.sku)}">
+          <button class="btn btn-secondary btn-sm" data-apply data-busy="" data-w>Apply</button>
+        </div>`).join('')}</div>`,
+    footer: '<button class="btn btn-primary" data-close>Done</button>' });
+  $('[data-close]', m.el).onclick = () => m.close();
+  $$('[data-apply]', m.el).forEach(b => b.onclick = () => {
+    const row = b.closest('[data-sku]'), inp = $('input', row), d = Math.trunc(num(inp.value));
+    if (!d) return toast('Enter how many to add or remove.', 'error');
+    busy(b, Api.authed('adjustStock', row.dataset.sku, d).then(r => {
+      S.products = r.products; $('[data-now]', row).textContent = r.product.stock; inp.value = '';
+      toast(`${r.product.variation || r.product.name}: ${r.product.stock} in stock`); renderInvGrid();
+    }).catch(showErr));
+  });
+}
+
+/** Product form: plain product (one SKU) or variations generated from attributes (Size, Color...). */
+function productEditor(g) {
+  const isNew = !g;
+  const hasVar = g && (g.variants.length > 1 || !!g.variants[0].variation);
+  const ed = {
+    productId: g ? g.productId : '', name: g ? g.name : '', basePrice: g ? g.basePrice : '', imageUrl: g ? g.imageUrl : '', imageFileId: g ? g.imageFileId : '',
+    mode: hasVar ? 'variants' : 'simple',
+    sku: g && !hasVar ? g.variants[0].sku : '', stock: g && !hasVar ? g.variants[0].stock : '', stockBase: g && !hasVar ? g.variants[0].stock : null,
+    attrs: [], variants: []
+  };
+  if (hasVar) {
+    const keys = [];
+    g.variants.forEach(x => Object.keys(x.attrs || {}).forEach(k => { if (!keys.includes(k)) keys.push(k); }));
+    ed.attrs = keys.map(k => ({ name: k, values: Array.from(new Set(g.variants.map(x => (x.attrs || {})[k]).filter(Boolean))).join(', ') }));
+    ed.variants = g.variants.map(x => ({ sku: x.sku, label: x.variation, attrs: x.attrs || {}, price: x.price === g.basePrice ? '' : x.price, stock: x.stock, stockBase: x.stock }));
+  }
+  if (!ed.attrs.length) ed.attrs = [{ name: 'Size', values: '' }, { name: 'Color', values: '' }];
+
+  const m = openModal({ title: isNew ? 'Add product' : `Edit ${g.name}`, size: 'xl',
+    body: `<div class="grid grid-cols-1 gap-5 md:grid-cols-3">
+      <div class="space-y-3">
+        <div id="pe-img" class="grid aspect-square place-items-center overflow-hidden rounded-xl border border-dashed border-slate-300 bg-slate-50"></div>
+        <label class="btn btn-secondary w-full cursor-pointer" data-w><input type="file" accept="image/&#42;" class="hidden" id="pe-file"><span id="pe-file-l">Upload photo</span></label>
+        <div><label class="label" for="pe-url">…or image link</label><input id="pe-url" class="input" placeholder="Paste a picture link" value="${h(ed.imageFileId ? '' : ed.imageUrl)}"></div>
+        ${ed.imageUrl ? '<button class="btn btn-ghost btn-sm w-full text-rose-600" id="pe-noimg">Remove photo</button>' : ''}
+      </div>
+      <div class="space-y-4 md:col-span-2">
+        <div class="grid gap-3 sm:grid-cols-3">
+          <div class="sm:col-span-2"><label class="label" for="pe-name">Product name *</label><input id="pe-name" class="input" maxlength="120" value="${h(ed.name)}" placeholder="Oversized cotton tee"></div>
+          <div><label class="label" for="pe-price">Base price *</label><input id="pe-price" class="input" type="number" min="0" step="0.01" value="${h(ed.basePrice)}" placeholder="0.00"></div>
+        </div>
+        <div class="flex rounded-lg bg-slate-100 p-1 sm:w-96"><button class="seg" data-mode="simple">No variations</button><button class="seg" data-mode="variants">With variations</button></div>
+        <div id="pe-simple" class="grid gap-3 sm:grid-cols-2">
+          <div><label class="label" for="pe-sku">SKU</label><input id="pe-sku" class="input uppercase" maxlength="40" value="${h(ed.sku)}" placeholder="Leave blank to create one"></div>
+          <div><label class="label" for="pe-stock">Stock qty</label><input id="pe-stock" class="input" type="number" min="0" step="1" value="${h(ed.stock)}" placeholder="0"></div>
+        </div>
+        <div id="pe-var" class="space-y-3">
+          <div class="rounded-lg bg-slate-50 p-3">
+            <div class="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">Options (comma-separated values)</div>
+            <div id="pe-attrs" class="space-y-2"></div>
+            <div class="mt-2 flex flex-wrap gap-2"><button class="btn btn-ghost btn-sm" id="pe-attr-add">+ Add option</button><button class="btn btn-secondary btn-sm ml-auto" id="pe-gen">Create variations</button></div>
+          </div>
+          <div id="pe-vars"></div>
+          <button class="btn btn-ghost btn-sm" id="pe-var-add">+ Add a variation by hand</button>
+        </div>
+      </div>
+    </div>`,
+    footer: `<button class="btn btn-secondary" data-close>Cancel</button><button class="btn btn-primary" data-save data-busy="Saving…" data-w>${isNew ? 'Add product' : 'Save changes'}</button>` });
+  const body = m.body;
+
+  const drawImg = () => { $('#pe-img', body).innerHTML = ed.imageUrl ? `<img src="${h(ed.imageUrl)}" referrerpolicy="no-referrer" class="h-full w-full object-cover" alt="">` : '<span class="text-sm text-slate-400">No photo</span>'; };
+  const drawMode = () => {
+    $$('[data-mode]', body).forEach(b => b.classList.toggle('active', b.dataset.mode === ed.mode));
+    $('#pe-simple', body).classList.toggle('hidden', ed.mode !== 'simple');
+    $('#pe-var', body).classList.toggle('hidden', ed.mode !== 'variants');
+  };
+  const drawAttrs = () => {
+    $('#pe-attrs', body).innerHTML = ed.attrs.map((a, i) => `<div class="flex gap-2">
+      <input class="input w-32" data-an="${i}" value="${h(a.name)}" placeholder="Option" aria-label="Option name">
+      <input class="input flex-1" data-av="${i}" value="${h(a.values)}" placeholder="S, M, L" aria-label="Values">
+      <button class="btn btn-ghost btn-sm" data-ar="${i}" aria-label="Remove option">✕</button></div>`).join('');
+    $$('[data-an]', body).forEach(x => x.oninput = () => { ed.attrs[+x.dataset.an].name = x.value; });
+    $$('[data-av]', body).forEach(x => x.oninput = () => { ed.attrs[+x.dataset.av].values = x.value; });
+    $$('[data-ar]', body).forEach(x => x.onclick = () => { ed.attrs.splice(+x.dataset.ar, 1); drawAttrs(); });
+  };
+  const drawVars = () => {
+    const box = $('#pe-vars', body);
+    if (!ed.variants.length) { box.innerHTML = '<p class="rounded-lg border border-dashed border-slate-200 p-4 text-center text-sm text-slate-500">Type option values above (e.g. Size: S, M, L) and press <b>Create variations</b>.</p>'; return; }
+    box.innerHTML = `<div class="overflow-x-auto rounded-lg border border-slate-200"><table class="min-w-full text-sm">
+      <thead class="bg-slate-50"><tr><th class="th">Variation</th><th class="th">SKU</th><th class="th w-28">Price</th><th class="th w-24">Stock</th><th></th></tr></thead>
+      <tbody class="divide-y divide-slate-100">${ed.variants.map((x, i) => `<tr>
+        <td class="px-2 py-1.5"><input class="input min-w-[140px]" data-vl="${i}" value="${h(x.label)}" placeholder="Size: M"></td>
+        <td class="px-2 py-1.5"><input class="input min-w-[120px] uppercase" data-vs="${i}" value="${h(x.sku)}" placeholder="auto"></td>
+        <td class="px-2 py-1.5"><input class="input" type="number" min="0" step="0.01" data-vp="${i}" value="${h(x.price)}" placeholder="base"></td>
+        <td class="px-2 py-1.5"><input class="input" type="number" min="0" step="1" data-vq="${i}" value="${h(x.stock)}" placeholder="0"></td>
+        <td class="px-2 py-1.5"><button class="btn btn-ghost btn-sm text-rose-600" data-vr="${i}" aria-label="Remove variation">✕</button></td></tr>`).join('')}</tbody></table></div>
+      <p class="mt-1 text-xs text-slate-500">${ed.variants.length} variation${ed.variants.length === 1 ? '' : 's'} · blank price = base price · blank SKU = created for you</p>`;
+    const bind = (attr, key) => $$(`[data-${attr}]`, box).forEach(x => x.oninput = () => { ed.variants[+x.dataset[attr]][key] = x.value; });
+    bind('vl', 'label'); bind('vs', 'sku'); bind('vp', 'price'); bind('vq', 'stock');
+    $$('[data-vr]', box).forEach(x => x.onclick = () => { ed.variants.splice(+x.dataset.vr, 1); drawVars(); });
+  };
+
+  $$('[data-mode]', body).forEach(b => b.onclick = () => { ed.mode = b.dataset.mode; drawMode(); });
+  $('#pe-attr-add', body).onclick = () => { ed.attrs.push({ name: '', values: '' }); drawAttrs(); };
+  $('#pe-var-add', body).onclick = () => { ed.variants.push({ sku: '', label: '', attrs: {}, price: '', stock: '', stockBase: null }); drawVars(); };
+  $('#pe-gen', body).onclick = () => {
+    const opts = ed.attrs.map(a => ({ name: a.name.trim(), values: list(a.values) })).filter(a => a.name && a.values.length);
+    if (!opts.length) return toast('Type at least one option with values, e.g. Size: S, M, L.', 'error');
+    const combos = opts.reduce((acc, a) => acc.flatMap(c => a.values.map(val => Object.assign({}, c, { [a.name]: val }))), [{}]);
+    if (combos.length > 200) return toast('That makes more than 200 variations. Use fewer values.', 'error');
+    const old = ed.variants;
+    ed.variants = combos.map(attrs => {
+      const label = Object.keys(attrs).map(k => `${k}: ${attrs[k]}`).join(' / ');
+      const prev = old.find(x => x.label.toLowerCase() === label.toLowerCase());
+      return prev ? Object.assign(prev, { attrs, label }) : { sku: '', label, attrs, price: '', stock: '', stockBase: null };
+    });
+    const dropped = old.filter(x => !ed.variants.includes(x) && x.stockBase !== null).length;
+    drawVars();
+    if (dropped) toast(`${dropped} existing variation${dropped > 1 ? 's' : ''} will be archived when you save.`, 'warn');
+  };
+  $('#pe-url', body).oninput = e => { ed.imageUrl = e.target.value.trim(); ed.imageFileId = ''; drawImg(); };
+  const noImg = $('#pe-noimg', body); if (noImg) noImg.onclick = () => { ed.imageUrl = ''; ed.imageFileId = ''; $('#pe-url', body).value = ''; drawImg(); noImg.remove(); };
+  $('#pe-file', body).onchange = e => {
+    const f = e.target.files[0]; if (!f) return;
+    const label = $('#pe-file-l', body); label.textContent = 'Uploading…';
+    resizeImage(f).then(url => Api.authed('uploadProductImage', url, ed.name || f.name.replace(/\.[^.]+$/, '')))
+      .then(r => { ed.imageUrl = r.url; ed.imageFileId = r.fileId; $('#pe-url', body).value = ''; drawImg(); toast('Photo uploaded'); })
+      .catch(showErr).finally(() => { label.textContent = 'Upload photo'; e.target.value = ''; });
+  };
+  $('[data-close]', m.el).onclick = () => m.close();
+  $('[data-save]', m.el).onclick = ev => {
+    ed.name = $('#pe-name', body).value.trim(); ed.basePrice = $('#pe-price', body).value;
+    if (!ed.name) { $('#pe-name', body).focus(); return toast('Enter a product name.', 'error'); }
+    if ($('#pe-price', body).value === '' || num(ed.basePrice) < 0) { $('#pe-price', body).focus(); return toast('Enter the base price.', 'error'); }
+    const payload = { productId: ed.productId, name: ed.name, basePrice: num(ed.basePrice), imageUrl: ed.imageUrl, imageFileId: ed.imageFileId };
+    if (ed.mode === 'simple') {
+      Object.assign(payload, { sku: $('#pe-sku', body).value.trim(), stock: Math.max(0, Math.trunc(num($('#pe-stock', body).value))), stockBase: ed.stockBase, variants: [] });
+    } else {
+      if (!ed.variants.length) return toast('Create at least one variation, or switch to "No variations".', 'error');
+      if (ed.variants.some(x => !String(x.label).trim())) return toast('Every variation needs a name, e.g. Size: M.', 'error');
+      payload.variants = ed.variants.map(x => ({ sku: String(x.sku || '').trim(), label: String(x.label).trim(), attrs: x.attrs || {},
+        price: x.price === '' || x.price === null ? '' : num(x.price), stock: Math.max(0, Math.trunc(num(x.stock))), stockBase: x.stockBase }));
+    }
+    busy(ev.currentTarget, Api.authed('saveProduct', payload).then(r => {
+      S.products = r.products; m.close(); toast(isNew ? 'Product added' : 'Product saved');
+      if (S.view === 'inventory') renderInvGrid(); else renderPickList();
+    }).catch(showErr));
+  };
+  drawImg(); drawMode(); drawAttrs(); drawVars();
+}
+
+/* =====================================================================
+ * FINANCES
+ * ===================================================================== */
+function rangeFor(preset) {
+  const t = todayStr(), d = new Date();
+  switch (preset) {
+    case 'today': return [t, t];
+    case '7d': return [addDays(t, -6), t];
+    case 'month': return [ymd(new Date(d.getFullYear(), d.getMonth(), 1)), t];
+    case 'lastmonth': return [ymd(new Date(d.getFullYear(), d.getMonth() - 1, 1)), ymd(new Date(d.getFullYear(), d.getMonth(), 0))];
+    case 'year': return [ymd(new Date(d.getFullYear(), 0, 1)), t];
+    case 'all': return ['', ''];
+    default: return null;
+  }
+}
+function viewFinance(v) {
+  const r = S.finRange || (S.finRange = { preset: 'month', from: rangeFor('month')[0], to: rangeFor('month')[1] });
+  const presets = [['today', 'Today'], ['7d', '7 days'], ['month', 'This month'], ['lastmonth', 'Last month'], ['year', 'This year'], ['all', 'All time']];
+  v.innerHTML = `
+  <div class="mb-4 flex flex-wrap items-end justify-between gap-3">
+    <div><h1 class="text-xl font-bold">Finances</h1><p class="text-sm text-slate-500">Money received, expenses, cash on hand and what miners still owe.</p></div>
+    <button class="btn btn-primary" id="f-add" data-w>+ Add expense</button>
+  </div>
+  <div class="card mb-4 flex flex-wrap items-end gap-3 p-3">
+    <div class="flex flex-wrap gap-1">${presets.map(([k, l]) => `<button class="nav-btn ${r.preset === k ? 'active' : ''}" data-pre="${k}">${l}</button>`).join('')}</div>
+    <form id="f-range" class="ml-auto flex flex-wrap items-end gap-2">
+      <div><label class="label" for="f-from">From</label><input id="f-from" type="date" class="input" value="${h(r.from)}"></div>
+      <div><label class="label" for="f-to">To</label><input id="f-to" type="date" class="input" value="${h(r.to)}"></div>
+      <button class="btn btn-secondary">Apply</button>
+    </form>
+  </div>
+  <div id="f-body"><div class="p-8 text-center text-sm text-slate-500">Loading…</div></div>`;
+  $$('[data-pre]', v).forEach(b => b.onclick = () => { const x = rangeFor(b.dataset.pre); S.finRange = { preset: b.dataset.pre, from: x[0], to: x[1] }; S.fin = null; go('finance'); });
+  $('#f-range', v).onsubmit = e => { e.preventDefault(); S.finRange = { preset: 'custom', from: $('#f-from').value, to: $('#f-to').value }; S.fin = null; go('finance'); };
+  $('#f-add', v).onclick = () => expenseEditor(null);
+  loadFinance();
+}
+function loadFinance() {
+  const r = S.finRange;
+  return Api.authed('getFinanceSummary', r.from, r.to).then(f => { S.fin = f; renderFinance(); })
+    .catch(e => { showErr(e); const b = $('#f-body'); if (b) b.innerHTML = `<div class="p-8 text-center text-sm text-rose-600">${h(e.message)}</div>`; });
+}
+function renderFinance() {
+  const box = $('#f-body'); if (!box || !S.fin) return;
+  const f = S.fin, s = f.summary;
+  const card = (label, value, sub, tone) => `<div class="card p-4"><div class="text-xs font-semibold uppercase tracking-wide text-slate-500">${label}</div>
+    <div class="mt-1 text-2xl font-bold ${tone || ''}">${value}</div><div class="mt-0.5 text-xs text-slate-500">${sub}</div></div>`;
+  const bars = (rows, tone) => {
+    if (!rows.length) return '<p class="text-sm text-slate-500">Nothing in this period.</p>';
+    const max = Math.max(...rows.map(x => x.amount)) || 1;
+    return rows.map(x => `<div class="mb-2"><div class="flex justify-between text-sm"><span>${h(x.category)}</span><span class="font-semibold">${money(x.amount)}</span></div>
+      <div class="mt-1 h-2 rounded-full bg-slate-100"><div class="h-2 rounded-full ${tone}" style="width:${Math.max(2, x.amount / max * 100)}%"></div></div></div>`).join('');
+  };
+  const days = f.daily.slice(-31), dmax = Math.max(1, ...days.map(d => Math.max(d.income, d.expense)));
+  const entries = f.entries.filter(e => S.finType === 'all' || e.type.toLowerCase() === S.finType);
+  box.innerHTML = `
+  <div class="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
+    ${card('Cash received', money(s.cashReceived), 'All payments incl. down payments', 'text-emerald-700')}
+    ${card('Completed income', money(s.completedIncome), `${s.paidOrders} fully paid order${s.paidOrders === 1 ? '' : 's'}`)}
+    ${card('Expenses', money(s.expenses), 'Packaging, ads, restock…', 'text-rose-700')}
+    ${card('Cash on hand', money(s.cashOnHand), `All time: ${money(s.allTimeCashOnHand)}`, s.cashOnHand < 0 ? 'text-rose-700' : 'text-brand-700')}
+    ${card('Receivables', money(s.receivables), `All time: ${money(s.allTimeReceivables)}`, 'text-amber-700')}
+    ${card('Gross sales', money(s.grossSales), `${s.orders} order${s.orders === 1 ? '' : 's'} · ${s.itemsSold} pcs`)}
+  </div>
+  <div class="mt-3 flex flex-wrap gap-2 text-xs">
+    <span class="badge bg-emerald-100 text-emerald-800">${s.paidOrders} paid</span><span class="badge bg-amber-100 text-amber-800">${s.partialOrders} partial</span>
+    <span class="badge bg-rose-100 text-rose-700">${s.unpaidOrders} unpaid</span><span class="badge bg-slate-100 text-slate-600">${s.cancelledOrders} cancelled</span>
+  </div>
+  <div class="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-3">
+    <div class="card lg:col-span-1"><div class="card-h"><span class="card-t">Income by type</span></div><div class="p-4">${bars(f.incomeByCategory, 'bg-emerald-500')}</div></div>
+    <div class="card lg:col-span-1"><div class="card-h"><span class="card-t">Expenses by category</span></div><div class="p-4">${bars(f.expenseByCategory, 'bg-rose-500')}</div></div>
+    <div class="card lg:col-span-1"><div class="card-h"><span class="card-t">Daily cash flow</span><span class="text-xs text-slate-500">${days.length ? 'last ' + days.length + ' active days' : ''}</span></div>
+      <div class="p-4">${days.length ? `<div class="flex h-36 items-end gap-1">${days.map(d => `<div class="flex h-full flex-1 items-end gap-px" title="${fmtDate(d.date)}: in ${money(d.income)}, out ${money(d.expense)}">
+        <div class="flex-1 rounded-t bg-emerald-500" style="height:${d.income / dmax * 100}%"></div><div class="flex-1 rounded-t bg-rose-400" style="height:${d.expense / dmax * 100}%"></div></div>`).join('')}</div>
+        <div class="mt-2 flex gap-3 text-xs text-slate-500"><span><span class="mr-1 inline-block h-2 w-2 rounded-sm bg-emerald-500"></span>Money in</span><span><span class="mr-1 inline-block h-2 w-2 rounded-sm bg-rose-400"></span>Money out</span></div>`
+        : '<p class="text-sm text-slate-500">Nothing in this period.</p>'}</div></div>
+  </div>
+  <div class="card mt-4 overflow-hidden">
+    <div class="card-h"><span class="card-t">Entries</span>
+      <div class="flex rounded-lg bg-slate-100 p-1">${[['all', 'All'], ['income', 'Income'], ['expense', 'Expenses']].map(([k, l]) => `<button class="seg ${S.finType === k ? 'active' : ''}" data-ft="${k}">${l}</button>`).join('')}</div></div>
+    ${entries.length ? `<div class="overflow-x-auto"><table class="min-w-full divide-y divide-slate-100">
+      <thead class="bg-slate-50"><tr><th class="th">Date</th><th class="th">Type</th><th class="th">Category</th><th class="th">Description</th><th class="th">Method</th><th class="th text-right">Amount</th><th class="th"></th></tr></thead>
+      <tbody class="divide-y divide-slate-100">${entries.map(e => `<tr>
+        <td class="td whitespace-nowrap">${fmtDate(e.date)}</td>
+        <td class="td">${e.type === 'Income' ? '<span class="badge bg-emerald-100 text-emerald-800">Income</span>' : '<span class="badge bg-rose-100 text-rose-700">Expense</span>'}</td>
+        <td class="td">${h(e.category)}</td><td class="td max-w-xs truncate" title="${h(e.description)}">${h(e.description)}</td><td class="td">${h(e.method)}</td>
+        <td class="td text-right font-semibold ${e.type === 'Income' ? 'text-emerald-700' : 'text-rose-700'}">${e.type === 'Income' ? '' : '−'}${money(e.amount)}</td>
+        <td class="td whitespace-nowrap text-right">${e.type === 'Expense' && !e.orderId ? `<button class="btn btn-ghost btn-sm" data-fe="${h(e.entryId)}" data-w>Edit</button><button class="btn btn-ghost btn-sm text-rose-600" data-fd="${h(e.entryId)}" data-w>Delete</button>`
+          : e.orderId ? `<button class="btn btn-ghost btn-sm" data-fo="${h(e.orderId)}">Order</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`
+      : '<div class="p-8 text-center text-sm text-slate-500">No entries in this period.</div>'}
+  </div>`;
+  $$('[data-ft]', box).forEach(b => b.onclick = () => { S.finType = b.dataset.ft; renderFinance(); });
+  $$('[data-fe]', box).forEach(b => b.onclick = () => expenseEditor(S.fin.entries.find(e => e.entryId === b.dataset.fe)));
+  $$('[data-fo]', box).forEach(b => b.onclick = () => openOrder(b.dataset.fo));
+  $$('[data-fd]', box).forEach(b => b.onclick = async () => {
+    const e = S.fin.entries.find(x => x.entryId === b.dataset.fd);
+    if (!(await confirmBox('Delete this expense?', `${h(e.category)} · ${money(e.amount)} on ${fmtDate(e.date)}. This can't be undone.`, 'Delete', true))) return;
+    Api.authed('deleteFinanceEntry', e.entryId).then(() => { toast('Expense deleted'); loadFinance(); }).catch(showErr);
+  });
+}
+function expenseEditor(e) {
+  const cats = list(S.settings.expenseCategories || 'Packaging, Ads, Restock, Shipping, Supplies, Other');
+  if (e && e.category && !cats.includes(e.category)) cats.push(e.category);
+  const methods = list(S.settings.paymentMethods || 'Cash, GCash, Bank Transfer, Other');
+  const m = openModal({ title: e ? 'Edit expense' : 'Add expense', size: 'md',
+    body: `<form id="ex" class="grid grid-cols-2 gap-3">
+      <div><label class="label" for="ex-date">Date paid</label><input id="ex-date" type="date" class="input" value="${h(e ? e.date : todayStr())}"></div>
+      <div><label class="label" for="ex-amt">Amount *</label><input id="ex-amt" type="number" min="0.01" step="0.01" class="input" value="${h(e ? e.amount : '')}" placeholder="0.00"></div>
+      <div><label class="label" for="ex-cat">Category *</label><select id="ex-cat" class="input">${cats.map(c => `<option ${e && e.category === c ? 'selected' : ''}>${h(c)}</option>`).join('')}</select></div>
+      <div><label class="label" for="ex-meth">Paid with</label><select id="ex-meth" class="input"><option value=""></option>${methods.map(c => `<option ${e && e.method === c ? 'selected' : ''}>${h(c)}</option>`).join('')}</select></div>
+      <div class="col-span-2"><label class="label" for="ex-desc">Description</label><input id="ex-desc" class="input" maxlength="500" value="${h(e ? e.description : '')}" placeholder="Bubble wrap, 2 rolls"></div>
+    </form>`,
+    footer: `<button class="btn btn-secondary" data-close>Cancel</button><button class="btn btn-primary" data-save data-busy="Saving…" data-w>Save expense</button>` });
+  $('[data-close]', m.el).onclick = () => m.close();
+  $('[data-save]', m.el).onclick = ev => {
+    const d = { entryId: e ? e.entryId : '', date: $('#ex-date', m.el).value, amount: num($('#ex-amt', m.el).value), category: $('#ex-cat', m.el).value, method: $('#ex-meth', m.el).value, description: $('#ex-desc', m.el).value };
+    if (!(d.amount > 0)) return toast('Enter the amount paid.', 'error');
+    busy(ev.currentTarget, Api.authed('saveExpense', d).then(() => { m.close(); toast('Expense saved'); if (S.view === 'finance') loadFinance(); }).catch(showErr));
+  };
+}
+
+/* =====================================================================
+ * SETTINGS (store details + PIN)
+ * ===================================================================== */
+function viewSettings(v) {
+  const st = S.settings, isAdmin = Session.user.role === 'Admin';
+  const field = (k, label, ph = '', type = 'text') => `<div><label class="label" for="s-${k}">${label}</label><input id="s-${k}" data-s="${k}" type="${type}" class="input" value="${h(st[k] || '')}" placeholder="${h(ph)}"></div>`;
+  const s = S.sub, u = isAdmin ? null : productUsage();
+  const row = (k, val) => `<div class="flex justify-between gap-3 py-1.5"><span class="text-slate-500">${k}</span><span class="text-right font-medium">${val}</span></div>`;
+  const subTone = s && (s.locked ? 'bg-rose-100 text-rose-700' : s.warn ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800');
+  v.innerHTML = `
+  <div class="mb-4"><h1 class="text-xl font-bold">${isAdmin ? 'Account' : 'Settings'}</h1></div>
+  ${!isAdmin && s ? `<div class="card mb-4"><div class="card-h"><span class="card-t">Subscription</span><span class="badge ${subTone}">${h(s.status === 'Active' ? subLabel(s) : s.status)}</span></div>
+    <div class="grid grid-cols-1 gap-4 p-4 md:grid-cols-2">
+      <div class="text-sm divide-y divide-slate-100">
+        ${row('Plan', h(s.planName) + (s.price ? ` <span class="text-slate-500">· ${moneyIn(s.price, S.renewal.currency)} / ${plural(s.durationDays, 'day')}</span>` : ''))}
+        ${row('Started', s.startDate ? fmtDate(s.startDate) : '—')}
+        ${row(s.status === 'Expired' ? 'Ended' : 'Ends', s.expiryDate ? fmtDate(s.expiryDate) : '—')}
+        ${row('Days left', s.status === 'Active' ? `<span class="${s.warn ? 'text-amber-700' : ''}">${s.daysLeft}</span>` : '0')}
+        ${row('Products', s.maxProducts > 0 ? `${u.used} of ${s.maxProducts}` : `${u.used} (unlimited)`)}
+        ${featuresList(s.features).length ? `<div class="pt-2 text-xs text-slate-600">${featuresList(s.features).map(x => `<div>✓ ${h(x)}</div>`).join('')}</div>` : ''}
+      </div>
+      <div>${renewalHTML()}<button class="btn btn-secondary mt-3 w-full" id="s-renew">See plans and renew</button></div>
+    </div></div>` : ''}
+  <div class="grid grid-cols-1 gap-4 lg:grid-cols-3">
+    ${isAdmin ? '' : `<div class="card lg:col-span-2"><div class="card-h"><span class="card-t">Store details (shown on invoices)</span></div>
+      <form id="s-form" class="grid gap-3 p-4 sm:grid-cols-2">
+        ${field('storeName', 'Store name')} ${field('storePhone', 'Phone', '0917 123 4567')}
+        ${field('storeEmail', 'Email', 'store@mail.com', 'email')} ${field('logoUrl', 'Logo link', 'Paste a picture link')}
+        <div class="sm:col-span-2"><label class="label" for="s-storeAddress">Address</label><textarea id="s-storeAddress" data-s="storeAddress" rows="2" class="input">${h(st.storeAddress || '')}</textarea></div>
+        ${field('currency', 'Currency symbol', '₱')} ${field('invoicePrefix', 'Invoice number prefix', 'INV-')}
+        <div class="sm:col-span-2">${field('invoiceFooter', 'Invoice footer', 'Thank you for your order!')}</div>
+        <div class="sm:col-span-2">${field('paymentMethods', 'Payment methods (comma-separated)', 'Cash, GCash, Bank Transfer, COD')}</div>
+        <div class="sm:col-span-2">${field('expenseCategories', 'Expense categories (comma-separated)', 'Packaging, Ads, Restock')}</div>
+        <div class="sm:col-span-2 flex justify-end"><button class="btn btn-primary" data-busy="Saving…" data-w>Save settings</button></div>
+      </form></div>`}
+    <div class="card"><div class="card-h"><span class="card-t">Change PIN</span></div>
+      <form id="pin-form" class="space-y-3 p-4">
+        <div><label class="label" for="p-old">Current PIN</label><input id="p-old" class="input tracking-[.4em]" type="password" inputmode="numeric" maxlength="6" autocomplete="current-password"></div>
+        <div><label class="label" for="p-new">New PIN</label><input id="p-new" class="input tracking-[.4em]" type="password" inputmode="numeric" maxlength="6" autocomplete="new-password"></div>
+        <div><label class="label" for="p-new2">Repeat new PIN</label><input id="p-new2" class="input tracking-[.4em]" type="password" inputmode="numeric" maxlength="6" autocomplete="new-password"></div>
+        <button class="btn btn-primary w-full" data-busy="Saving…">Change PIN</button>
+      </form></div>
+  </div>`;
+  const rb = $('#s-renew', v); if (rb) rb.onclick = openRenewal;
+  const sf = $('#s-form', v);
+  if (sf) sf.onsubmit = e => {
+    e.preventDefault();
+    const d = {}; $$('[data-s]', sf).forEach(i => { d[i.dataset.s] = i.value.trim(); });
+    busy($('button', sf), Api.authed('saveStoreSettings', d).then(s => { S.settings = s; $('#shell-name').textContent = s.storeName || Session.user.businessName; toast('Settings saved'); }).catch(showErr));
+  };
+  $('#pin-form', v).onsubmit = e => {
+    e.preventDefault();
+    const o = $('#p-old').value.trim(), n = $('#p-new').value.trim();
+    if (!/^\d{6}$/.test(n)) return toast('Your new PIN must be exactly 6 digits.', 'error');
+    if (n !== $('#p-new2').value.trim()) return toast('The two new PINs are different.', 'error');
+    busy($('#pin-form button'), Api.authed('changePin', o, n).then(() => { e.target.reset(); toast('PIN changed'); }).catch(showErr));
+  };
+}
+
+/* =====================================================================
+ * ADMIN DASHBOARD  (Stores, Plans, Settings)
+ * ===================================================================== */
+function loadAdmin(quiet) {
+  return Api.authed('adminListUsers').then(r => {
+    S.admin = r;
+    S.settings = Object.assign({}, S.settings, { currency: r.config.currency });
+    if (quiet) return;
+    if (S.view === 'admin') renderAdmin(); else if (S.view === 'plans') renderPlans(); else if (S.view === 'adminSettings') renderAdminSettings();
+  }).catch(e => { showErr(e); const b = $('#a-body'); if (b) b.innerHTML = `<div class="p-8 text-center text-sm text-rose-600">${h(e.message)}</div>`; });
+}
+function adminPage(v, title, sub, extra) {
+  v.innerHTML = `
+  <div class="mb-4 flex flex-wrap items-end justify-between gap-3">
+    <div><h1 class="text-xl font-bold">${title}</h1><p class="text-sm text-slate-500">${sub}</p></div>
+    <div class="flex gap-2">${extra || ''}<button class="btn btn-secondary" id="a-refresh" data-busy="">Refresh</button></div>
+  </div>
+  <div id="a-body"><div class="p-8 text-center text-sm text-slate-500">Loading…</div></div>`;
+  $('#a-refresh', v).onclick = e => busy(e.currentTarget, loadAdmin());
+  if (S.admin) return true;
+  loadAdmin();
+  return false;
+}
+const subBadge = s => {
+  if (!s) return '<span class="badge bg-brand-50 text-brand-700">Admin</span>';
+  const t = s.status === 'Suspended' ? 'bg-slate-200 text-slate-700' : s.status === 'Expired' ? 'bg-rose-100 text-rose-700' : s.warn ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800';
+  return `<span class="badge ${t}">${s.status === 'Active' && s.warn ? 'Expiring' : s.status}</span>`;
+};
+function daysText(s) {
+  if (!s || s.daysLeft === null || s.daysLeft === undefined) return '<span class="text-slate-400">no expiry date</span>';
+  if (s.daysLeft > 0) return `<span class="${s.warn ? 'font-semibold text-amber-700' : 'text-slate-500'}">${s.daysLeft === 1 ? '1 day left' : s.daysLeft + ' days left'}</span>`;
+  if (s.daysLeft === 0) return '<span class="font-semibold text-rose-700">ended today</span>';
+  return `<span class="text-rose-700">ended ${plural(-s.daysLeft, 'day')} ago</span>`;
+}
+const statCard = (label, n, tone, sub) => `<div class="card p-4"><div class="text-xs font-semibold uppercase tracking-wide text-slate-500">${label}</div><div class="mt-1 text-2xl font-bold ${tone || ''}">${n}</div>${sub ? `<div class="text-xs text-slate-500">${sub}</div>` : ''}</div>`;
+const toggleHTML = (id, on, label, sub) => `<label class="flex cursor-pointer items-start gap-3"><input type="checkbox" id="${id}" ${on ? 'checked' : ''} class="peer sr-only">
+  <span class="relative mt-0.5 h-5 w-9 shrink-0 rounded-full bg-slate-300 transition after:absolute after:left-0.5 after:top-0.5 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition peer-checked:bg-brand-500 peer-checked:after:translate-x-4"></span>
+  <span><span class="block text-sm font-medium">${label}</span><span class="block text-xs text-slate-500">${sub}</span></span></label>`;
+const planOptions = (sel, withNone) => (withNone ? `<option value="" ${!sel ? 'selected' : ''}>No plan</option>` : '')
+  + S.admin.plans.map(p => `<option value="${h(p.planId)}" ${p.planId === sel ? 'selected' : ''}>${h(p.planName)} · ${plural(p.durationDays, 'day')} · ${money(p.price)}${p.status === 'Hidden' ? ' (hidden)' : ''}</option>`).join('');
+function replaceUser(nu) {
+  const i = S.admin.users.findIndex(x => x.userId === nu.userId);
+  if (i >= 0) S.admin.users[i] = nu;
+  renderAdmin();
+  loadAdmin();                                       /* refresh the counters in the background */
+}
+
+/* ---------- Stores ---------- */
+function viewAdmin(v) {
+  if (adminPage(v, 'Stores', 'Subscriptions, renewals and each store\'s Drive folder and sheet.')) renderAdmin();
+}
+function renderAdmin() {
+  const box = $('#a-body'); if (!box || !S.admin) return;
+  const A = S.admin, st = A.stats, q = S.adminQ.toLowerCase(), f = S.adminFilter;
+  const match = u => {
+    const s = u.sub;
+    if (f === 'active' && !(s && s.status === 'Active')) return false;
+    if (f === 'expiring' && !(s && s.status === 'Active' && s.warn)) return false;
+    if (f === 'expired' && !(s && s.status === 'Expired')) return false;
+    if (f === 'suspended' && !(s && s.status === 'Suspended')) return false;
+    return !q || [u.businessName, u.ownerName, u.email, u.phone, u.userId, s && s.planName].join(' ').toLowerCase().includes(q);
+  };
+  const shown = A.users.filter(match), me = Session.user.userId;
+  box.innerHTML = `
+  <div class="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+    ${statCard('Stores', st.clients)}${statCard('Active', st.active, 'text-emerald-700')}
+    ${statCard('Expiring soon', st.expiring, 'text-amber-700', `${A.config.warnDays} days or less`)}${statCard('Expired', st.expired, 'text-rose-700', 'read-only')}
+    ${statCard('Suspended', st.suspended, 'text-slate-500')}${statCard('Revenue this month', money(st.revenueMonth), 'text-brand-700', `All time ${money(st.revenueTotal)}`)}
+  </div>
+  ${A.remindersScheduled ? '' : '<div class="mt-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-800">The daily expiry check is not scheduled, so subscriptions are not marked expired and no reminder emails go out. Run <b>setup</b> once in the Apps Script editor to schedule it.</div>'}
+  <div class="card mt-4 overflow-hidden">
+    <div class="card-h flex-wrap">
+      <div class="flex overflow-x-auto rounded-lg bg-slate-100 p-1">${[['all', 'All'], ['active', 'Active'], ['expiring', 'Expiring'], ['expired', 'Expired'], ['suspended', 'Suspended']].map(([k, l]) => `<button class="seg ${f === k ? 'active' : ''}" data-af="${k}">${l}</button>`).join('')}</div>
+      <input id="a-q" class="input max-w-xs" type="search" placeholder="Search store, email, phone, plan" value="${h(S.adminQ)}">
+    </div>
+    ${shown.length ? `<div class="overflow-x-auto"><table class="min-w-full divide-y divide-slate-100">
+      <thead class="bg-slate-50"><tr><th class="th">Store / owner</th><th class="th">Contact</th><th class="th">Plan</th><th class="th">Expires</th><th class="th">Status</th><th class="th">Store files</th><th class="th text-right">Actions</th></tr></thead>
+      <tbody class="divide-y divide-slate-100">${shown.map(u => `<tr data-uid="${h(u.userId)}">
+        <td class="td"><div class="font-semibold">${h(u.businessName)}</div><div class="text-xs text-slate-500">${h(u.ownerName || '—')} · ${h(u.userId)}</div></td>
+        <td class="td"><div>${h(u.email)}</div><div class="text-xs text-slate-500">${h(u.phone || '')}</div></td>
+        <td class="td whitespace-nowrap">${u.sub ? `<div class="font-medium">${h(u.sub.planName)}</div><div class="text-xs text-slate-500">${u.sub.maxProducts > 0 ? 'max ' + u.sub.maxProducts + ' products' : 'unlimited'}</div>` : '—'}</td>
+        <td class="td whitespace-nowrap">${u.sub ? `<div>${u.sub.expiryDate ? fmtDate(u.sub.expiryDate) : '—'}</div><div class="text-xs">${daysText(u.sub)}</div>` : '—'}</td>
+        <td class="td whitespace-nowrap">${subBadge(u.sub)} ${u.locked ? '<span class="badge bg-rose-100 text-rose-700">PIN locked</span>' : ''}</td>
+        <td class="td whitespace-nowrap text-sm">${u.role === 'Admin' ? '—' : u.sheetUrl ? `<a class="font-medium text-brand-700 hover:underline" href="${h(u.folderUrl)}" target="_blank" rel="noopener">Folder ↗</a> · <a class="font-medium text-brand-700 hover:underline" href="${h(u.sheetUrl)}" target="_blank" rel="noopener">Sheet ↗</a>` : '<span class="text-xs text-rose-600">missing: use Manage, Repair</span>'}</td>
+        <td class="td whitespace-nowrap text-right">
+          ${u.role === 'Client' ? `<button class="btn btn-primary btn-sm" data-a="renew">Renew</button> <button class="btn btn-secondary btn-sm" data-a="manage">Manage</button>`
+            : `<button class="btn btn-ghost btn-sm" data-a="pin" data-busy="">Reset PIN</button>${u.userId === me ? ' <span class="text-xs text-slate-400">(you)</span>' : ''}`}
+        </td></tr>`).join('')}</tbody></table></div>` : `<div class="p-8 text-center text-sm text-slate-500">${A.users.length > 1 ? 'No store matches.' : 'No stores yet. They appear here as soon as someone signs up.'}</div>`}
+  </div>
+  <div class="mt-3 text-right"><a class="text-sm font-medium text-brand-700 hover:underline" href="${h(A.rootFolderUrl)}" target="_blank" rel="noopener">Open "Inventory System Clients" in Drive ↗</a></div>`;
+  $$('[data-af]', box).forEach(b => b.onclick = () => { S.adminFilter = b.dataset.af; renderAdmin(); });
+  const qi = $('#a-q', box); qi.oninput = () => { S.adminQ = qi.value; clearTimeout(qi._t); qi._t = setTimeout(() => { renderAdmin(); const n = $('#a-q'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 250); };
+  $$('[data-a]', box).forEach(b => b.onclick = () => {
+    const u = A.users.find(x => x.userId === b.closest('[data-uid]').dataset.uid), a = b.dataset.a;
+    if (a === 'renew') renewEditor(u);
+    if (a === 'manage') manageStore(u);
+    if (a === 'pin') resetPinFlow(u, b);
+  });
+}
+
+/** Assign / renew a plan and record the payment. */
+function renewEditor(u) {
+  const s = u.sub, today = S.admin.today, activeNow = s.status === 'Active' && s.expiryDate > today;
+  const first = S.admin.plans.find(p => p.planId === s.planId && p.status === 'Active') || S.admin.plans.find(p => p.status === 'Active') || S.admin.plans[0];
+  if (!first) return toast('Create a plan first (Plans).', 'error');
+  const st = { planId: first.planId, from: activeNow ? 'expiry' : 'today' };
+  const m = openModal({ title: `Renew ${u.businessName}`, size: 'md',
+    body: `<div class="mb-3 rounded-lg bg-slate-50 p-3 text-sm">Now: <b>${h(s.planName)}</b> · ${s.expiryDate ? (s.status === 'Expired' ? 'ended ' : 'until ') + fmtDate(s.expiryDate) : 'no expiry date'} ${subBadge(s)}</div>
+      <form id="rn" class="space-y-3">
+        <div><label class="label" for="rn-plan">Plan</label><select id="rn-plan" class="input">${planOptions(st.planId)}</select></div>
+        <div ${activeNow ? '' : 'class="hidden"'}><span class="label">Start</span>
+          <div class="flex rounded-lg bg-slate-100 p-1"><button type="button" class="seg" data-from="expiry">After current expiry</button><button type="button" class="seg" data-from="today">Today (restart)</button></div></div>
+        <div id="rn-prev" class="rounded-lg bg-brand-50 p-3 text-sm text-brand-800"></div>
+        <div class="grid grid-cols-2 gap-3">
+          <div><label class="label" for="rn-amt">Amount received</label><input id="rn-amt" class="input" type="number" min="0" step="0.01"></div>
+          <div><label class="label" for="rn-meth">Method</label><input id="rn-meth" class="input" list="rn-meths" maxlength="40" placeholder="GCash"><datalist id="rn-meths"><option>Cash</option><option>GCash</option><option>Maya</option><option>Bank Transfer</option><option>Free</option></datalist></div>
+        </div>
+        <div><label class="label" for="rn-notes">Notes</label><input id="rn-notes" class="input" maxlength="500" placeholder="Reference no., promo…"></div>
+      </form>`,
+    footer: '<button class="btn btn-secondary" data-close>Cancel</button><button class="btn btn-primary" data-save data-busy="Saving…">Save renewal</button>' });
+  const plan = () => S.admin.plans.find(p => p.planId === st.planId);
+  const draw = () => {
+    const p = plan(), base = st.from === 'expiry' && activeNow ? s.expiryDate : today, end = addDays(base, p.durationDays);
+    $$('[data-from]', m.el).forEach(b => b.classList.toggle('active', b.dataset.from === st.from));
+    $('#rn-prev', m.el).innerHTML = `New period: <b>${fmtDate(base)}</b> to <b>${fmtDate(end)}</b> (${plural(p.durationDays, 'day')}). The store ${s.status === 'Active' ? 'stays' : 'becomes'} active${s.status === 'Suspended' ? ' and is no longer suspended' : ''}.`;
+  };
+  $('#rn-plan', m.el).onchange = e => { st.planId = e.target.value; $('#rn-amt', m.el).value = plan().price; draw(); };
+  $$('[data-from]', m.el).forEach(b => b.onclick = () => { st.from = b.dataset.from; draw(); });
+  $('#rn-amt', m.el).value = first.price;
+  $('[data-close]', m.el).onclick = () => m.close();
+  $('[data-save]', m.el).onclick = e => {
+    const d = { planId: st.planId, from: st.from, amount: num($('#rn-amt', m.el).value), method: $('#rn-meth', m.el).value.trim(), notes: $('#rn-notes', m.el).value.trim() };
+    if (d.amount > 0 && !d.method) { $('#rn-meth', m.el).focus(); return toast('Enter how they paid.', 'error'); }
+    busy(e.currentTarget, Api.authed('adminRenew', u.userId, d).then(nu => { m.close(); replaceUser(nu); toast(`${u.businessName}: ${nu.sub.planName} until ${fmtDate(nu.sub.expiryDate)}`); }).catch(showErr));
+  };
+  draw();
+}
+
+/** Details, manual corrections, suspend, PIN, repair and history of one store. */
+function manageStore(u) {
+  const s = u.sub;
+  const info = (k, val) => `<div class="flex justify-between gap-3 py-1"><span class="text-slate-500">${k}</span><span class="text-right">${val || '—'}</span></div>`;
+  const m = openModal({ title: u.businessName, size: 'xl',
+    body: `<div class="grid grid-cols-1 gap-5 lg:grid-cols-2">
+      <div>
+        <div class="rounded-lg bg-slate-50 p-3 text-sm">
+          ${info('Owner', h(u.ownerName))}${info('Email', h(u.email))}${info('Phone', h(u.phone))}${info('User ID', h(u.userId))}
+          ${info('Signed up', u.created ? fmtDate(u.created) : '')}${info('Agreed to the Terms', h(u.termsAgreed))}${info('Last login', h(u.lastLogin))}${info('Last reminder', h(u.lastReminder))}
+          ${info('Store files', u.sheetUrl ? `<a class="text-brand-700 hover:underline" href="${h(u.folderUrl)}" target="_blank" rel="noopener">Folder ↗</a> · <a class="text-brand-700 hover:underline" href="${h(u.sheetUrl)}" target="_blank" rel="noopener">Sheet ↗</a>` : '<span class="text-rose-600">missing</span>')}
+        </div>
+        <div class="mt-3 flex flex-wrap gap-2">
+          ${s.status === 'Suspended' ? '<button class="btn btn-secondary btn-sm" data-m="Active" data-busy="">Reactivate</button>' : '<button class="btn btn-danger btn-sm" data-m="Suspended" data-busy="">Suspend</button>'}
+          <button class="btn btn-secondary btn-sm" data-m="pin" data-busy="">Reset PIN</button>
+          <button class="btn btn-secondary btn-sm" data-m="repair" data-busy="" title="Re-create a missing folder or sheet and add missing tabs">Repair store</button>
+        </div>
+      </div>
+      <form id="ms" class="space-y-3">
+        <div class="text-sm font-semibold">Correct the subscription <span class="font-normal text-slate-500">(no payment recorded; use Renew for payments)</span></div>
+        <div><label class="label" for="ms-plan">Plan</label><select id="ms-plan" class="input">${planOptions(s.planId, true)}</select></div>
+        <div class="grid grid-cols-2 gap-3">
+          <div><label class="label" for="ms-start">Start date</label><input id="ms-start" type="date" class="input" value="${h(s.startDate)}"></div>
+          <div><label class="label" for="ms-exp">Expiry date</label><input id="ms-exp" type="date" class="input" value="${h(s.expiryDate)}"></div>
+        </div>
+        <div><label class="label" for="ms-status">Status</label><select id="ms-status" class="input">${['Active', 'Expired', 'Suspended'].map(x => `<option ${u.status === x ? 'selected' : ''}>${x}</option>`).join('')}</select>
+          <p class="mt-1 text-xs text-slate-500">Active with a past expiry date still counts as Expired. Expired = read-only. Suspended = cannot log in.</p></div>
+        <div><label class="label" for="ms-notes">Notes (only you see them)</label><textarea id="ms-notes" class="input" rows="2" maxlength="1000">${h(u.notes)}</textarea></div>
+        <div class="flex justify-end"><button class="btn btn-primary" data-busy="Saving…">Save changes</button></div>
+      </form>
+    </div>
+    <div class="mt-5"><div class="label">Subscription history</div><div id="ms-log" class="text-sm text-slate-500">Loading…</div></div>`,
+    footer: '<button class="btn btn-secondary" data-close>Close</button><button class="btn btn-primary" data-renew>Renew…</button>' });
+  $('[data-close]', m.el).onclick = () => m.close();
+  $('[data-renew]', m.el).onclick = () => { m.close(); renewEditor(u); };
+  $('#ms', m.el).onsubmit = e => {
+    e.preventDefault();
+    const d = { planId: $('#ms-plan', m.el).value, startDate: $('#ms-start', m.el).value, expiryDate: $('#ms-exp', m.el).value, status: $('#ms-status', m.el).value, notes: $('#ms-notes', m.el).value };
+    busy($('#ms button[data-busy]', m.el), Api.authed('adminEditSubscription', u.userId, d).then(nu => { m.close(); replaceUser(nu); toast('Subscription updated'); }).catch(showErr));
+  };
+  $$('[data-m]', m.el).forEach(b => b.onclick = async () => {
+    const a = b.dataset.m;
+    if (a === 'pin') return resetPinFlow(u, b);
+    if (a === 'repair') return busy(b, Api.authed('adminReprovision', u.userId).then(nu => { m.close(); replaceUser(nu); toast('Store checked and repaired'); }).catch(showErr));
+    if (a === 'Suspended' && !(await confirmBox(`Suspend ${h(u.businessName)}?`, 'They are logged out and cannot log in until you reactivate the account. Their data is kept.', 'Suspend', true))) return;
+    busy(b, Api.authed('adminSetStatus', u.userId, a).then(nu => { m.close(); replaceUser(nu); toast(a === 'Suspended' ? 'Store suspended' : 'Store reactivated'); }).catch(showErr));
+  });
+  Api.authed('adminSubscriptionLog', u.userId).then(rows => {
+    const box = $('#ms-log', m.el); if (!box) return;
+    box.innerHTML = rows.length ? `<div class="overflow-x-auto rounded-lg border border-slate-200"><table class="min-w-full divide-y divide-slate-100 text-sm">
+      <thead class="bg-slate-50"><tr><th class="th">Date</th><th class="th">Action</th><th class="th">Plan</th><th class="th">Period</th><th class="th text-right">Amount</th><th class="th">By / notes</th></tr></thead>
+      <tbody class="divide-y divide-slate-100">${rows.map(l => `<tr><td class="td whitespace-nowrap">${fmtDate(l.date)}</td><td class="td">${h(l.action)}</td><td class="td">${h(l.planName || l.planId)}</td>
+        <td class="td whitespace-nowrap text-xs">${l.periodFrom || l.periodTo ? `${l.periodFrom ? fmtDate(l.periodFrom) : ''} to ${l.periodTo ? fmtDate(l.periodTo) : ''}` : ''}</td>
+        <td class="td text-right">${l.amount ? money(l.amount) + (l.method ? `<div class="text-xs text-slate-500">${h(l.method)}</div>` : '') : ''}</td>
+        <td class="td text-xs text-slate-500">${h(l.by)}${l.notes ? '<br>' + h(l.notes) : ''}</td></tr>`).join('')}</tbody></table></div>` : 'Nothing yet.';
+  }).catch(e => { const box = $('#ms-log', m.el); if (box) box.textContent = e.message; });
+}
+async function resetPinFlow(u, btn) {
+  if (!(await confirmBox(`Reset the PIN of ${h(u.businessName)}?`, 'Their current PIN stops working. You get a new PIN to pass on to them.', 'Reset PIN'))) return;
+  busy(btn, Api.authed('adminResetPin', u.userId).then(r => {
+    const i = S.admin.users.findIndex(x => x.userId === r.user.userId); if (i >= 0) S.admin.users[i] = r.user;
+    const m = openModal({ title: 'New PIN', size: 'sm', body: `<p class="mb-3 text-sm text-slate-600">Give this PIN to ${h(u.ownerName || u.businessName)} (${h(u.email)}). It is shown only once.</p>
+      <div class="rounded-xl bg-slate-100 py-4 text-center font-mono text-3xl font-bold tracking-[.4em]">${h(r.pin)}</div>`,
+      footer: '<button class="btn btn-secondary" data-copy>Copy</button><button class="btn btn-primary" data-close>Done</button>' });
+    $('[data-copy]', m.el).onclick = () => navigator.clipboard.writeText(r.pin).then(() => toast('PIN copied')).catch(() => toast('Copy it by hand.', 'warn'));
+    $('[data-close]', m.el).onclick = () => m.close();
+  }).catch(showErr));
+}
+
+/* ---------- Plans ---------- */
+function viewPlans(v) {
+  if (adminPage(v, 'Plans', 'Subscription tiers stores can buy. Hidden plans are not shown to stores but you can still assign them.', '<button class="btn btn-primary" id="pl-add">+ New plan</button>')) renderPlans();
+  $('#pl-add', v).onclick = () => { if (S.admin) planEditor(null); };
+}
+function renderPlans() {
+  const box = $('#a-body'); if (!box || !S.admin) return;
+  const trial = S.admin.config.trialPlanId;
+  box.innerHTML = S.admin.plans.length ? `<div class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">${S.admin.plans.map(p => `
+    <div class="card flex flex-col p-4 ${p.status === 'Hidden' ? 'bg-slate-50' : ''}">
+      <div class="flex items-start justify-between gap-2"><div><div class="font-semibold">${h(p.planName)}</div><div class="text-xs text-slate-500">${h(p.planId)}</div></div>
+        <div class="flex flex-col items-end gap-1">${p.status === 'Hidden' ? '<span class="badge bg-slate-200 text-slate-600">Hidden</span>' : '<span class="badge bg-emerald-100 text-emerald-800">Offered</span>'}${p.planId === trial ? '<span class="badge bg-brand-50 text-brand-700">Sign-up trial</span>' : ''}</div></div>
+      <div class="mt-2 text-2xl font-bold text-brand-700">${money(p.price)}</div>
+      <div class="text-sm text-slate-500">${plural(p.durationDays, 'day')} · ${p.maxProducts > 0 ? 'up to ' + p.maxProducts + ' products' : 'unlimited products'}</div>
+      ${featuresList(p.features).length ? `<ul class="mt-2 space-y-0.5 text-xs text-slate-600">${featuresList(p.features).map(x => `<li>✓ ${h(x)}</li>`).join('')}</ul>` : ''}
+      <div class="mt-auto flex items-center gap-1 border-t border-slate-100 pt-3 mt-3">
+        <span class="text-xs text-slate-500">${plural(p.users, 'store')}</span>
+        <button class="btn btn-ghost btn-sm ml-auto" data-pe="${h(p.planId)}">Edit</button>
+        <button class="btn btn-ghost btn-sm text-rose-600" data-pd="${h(p.planId)}" data-busy="">Delete</button>
+      </div>
+    </div>`).join('')}</div>` : '<div class="card p-8 text-center text-sm text-slate-500">No plans yet. Create your first plan.</div>';
+  $$('[data-pe]', box).forEach(b => b.onclick = () => planEditor(S.admin.plans.find(p => p.planId === b.dataset.pe)));
+  $$('[data-pd]', box).forEach(b => b.onclick = async () => {
+    const p = S.admin.plans.find(x => x.planId === b.dataset.pd);
+    if (!(await confirmBox(`Delete ${h(p.planName)}?`, 'Only a plan no store uses can be deleted. To stop offering a plan that stores use, edit it and set it to Hidden.', 'Delete', true))) return;
+    busy(b, Api.authed('adminDeletePlan', p.planId).then(() => { toast('Plan deleted'); return loadAdmin(); }).catch(showErr));
+  });
+}
+function planEditor(p) {
+  const isNew = !p;
+  p = p || { planId: '', planName: '', durationDays: 30, price: '', maxProducts: 0, features: '', status: 'Active', sortOrder: '' };
+  const m = openModal({ title: isNew ? 'New plan' : `Edit ${p.planName}`, size: 'md',
+    body: `<form id="pf" class="grid grid-cols-2 gap-3">
+      <div class="col-span-2 sm:col-span-1"><label class="label" for="pf-name">Plan name *</label><input id="pf-name" class="input" maxlength="60" value="${h(p.planName)}" placeholder="Monthly"></div>
+      <div class="col-span-2 sm:col-span-1"><label class="label" for="pf-id">Plan ID</label><input id="pf-id" class="input uppercase" maxlength="30" value="${h(p.planId)}" ${isNew ? 'placeholder="Made from the name"' : 'disabled'}></div>
+      <div><label class="label" for="pf-days">Duration (days) *</label><input id="pf-days" class="input" type="number" min="1" max="3650" step="1" value="${h(p.durationDays)}"></div>
+      <div><label class="label" for="pf-price">Price *</label><input id="pf-price" class="input" type="number" min="0" step="0.01" value="${h(p.price)}" placeholder="0.00"></div>
+      <div><label class="label" for="pf-max">Max products</label><input id="pf-max" class="input" type="number" min="0" step="1" value="${h(p.maxProducts)}"><p class="mt-1 text-xs text-slate-500">0 = unlimited</p></div>
+      <div><label class="label" for="pf-status">Shown to stores</label><select id="pf-status" class="input"><option value="Active" ${p.status === 'Active' ? 'selected' : ''}>Yes (offered)</option><option value="Hidden" ${p.status === 'Hidden' ? 'selected' : ''}>No (hidden)</option></select></div>
+      <div class="col-span-2"><label class="label" for="pf-feat">Features (one per line)</label><textarea id="pf-feat" class="input" rows="4" maxlength="1000" placeholder="Unlimited products&#10;Invoices & finance reports">${h(featuresList(p.features).join('\n'))}</textarea></div>
+      <div><label class="label" for="pf-sort">Order in lists</label><input id="pf-sort" class="input" type="number" step="1" value="${h(p.sortOrder)}"></div>
+    </form>`,
+    footer: `<button class="btn btn-secondary" data-close>Cancel</button><button class="btn btn-primary" data-save data-busy="Saving…">${isNew ? 'Create plan' : 'Save plan'}</button>` });
+  $('[data-close]', m.el).onclick = () => m.close();
+  $('[data-save]', m.el).onclick = e => {
+    const d = { isNew, planId: $('#pf-id', m.el).value.trim(), planName: $('#pf-name', m.el).value.trim(), durationDays: num($('#pf-days', m.el).value), price: $('#pf-price', m.el).value,
+      maxProducts: num($('#pf-max', m.el).value), status: $('#pf-status', m.el).value, sortOrder: $('#pf-sort', m.el).value,
+      features: $('#pf-feat', m.el).value.split('\n').map(x => x.trim()).filter(Boolean).join(' | ') };
+    if (!d.planName) return toast('Enter the plan name.', 'error');
+    if (!(d.durationDays >= 1)) return toast('Enter how many days the plan lasts.', 'error');
+    if (d.price === '' || num(d.price) < 0) return toast('Enter the price (0 for free).', 'error');
+    d.price = num(d.price);
+    busy(e.currentTarget, Api.authed('adminSavePlan', d).then(() => { m.close(); toast(isNew ? 'Plan created' : 'Plan saved'); return loadAdmin(); }).catch(showErr));
+  };
+}
+
+/* ---------- Settings ---------- */
+function viewAdminSettings(v) {
+  if (adminPage(v, 'Settings', 'Sign-ups, expiry reminders, renewal contact and your Terms & Conditions.')) renderAdminSettings();
+}
+function renderAdminSettings() {
+  const box = $('#a-body'); if (!box || !S.admin) return;
+  const c = S.admin.config;
+  box.innerHTML = `<div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
+    <div class="card"><div class="card-h"><span class="card-t">Sign-ups</span></div><div class="space-y-4 p-4">
+      ${toggleHTML('c-reg', c.allowRegistration, 'Allow sign-ups', 'Show "Create account" on the login page')}
+      <div><label class="label" for="c-trial">Plan for new accounts</label><select id="c-trial" class="input"><option value="">None: start Expired until I assign a plan</option>${S.admin.plans.map(p => `<option value="${h(p.planId)}" ${p.planId === c.trialPlanId ? 'selected' : ''}>${h(p.planName)} (${plural(p.durationDays, 'day')}, ${money(p.price)})</option>`).join('')}</select></div>
+      <div class="grid grid-cols-2 gap-3"><div><label class="label" for="c-cur">Currency symbol</label><input id="c-cur" class="input" maxlength="5" value="${h(c.currency)}"></div></div>
+      <div class="flex justify-end"><button class="btn btn-primary" data-sv="signup" data-busy="Saving…">Save</button></div>
+    </div></div>
+    <div class="card"><div class="card-h"><span class="card-t">Expiry warnings & reminder emails</span></div><div class="space-y-4 p-4">
+      <div class="grid grid-cols-2 gap-3">
+        <div><label class="label" for="c-warn">Warning banner (days)</label><input id="c-warn" class="input" type="number" min="0" max="60" value="${h(c.warnDays)}"></div>
+        <div><label class="label" for="c-days">Email on days left</label><input id="c-days" class="input" value="${h(c.reminderDays)}" placeholder="5, 3, 1, 0"></div>
+      </div>
+      ${toggleHTML('c-mail', c.emailReminders, 'Send reminder emails', '0 = on the day it ends. Each store gets at most one email a day.')}
+      <div class="rounded-lg bg-slate-50 p-3 text-sm">
+        <div>Daily check (8 AM): ${S.admin.remindersScheduled ? '<b class="text-emerald-700">scheduled</b>' : '<b class="text-rose-700">not scheduled</b>: run setup once in the editor'}</div>
+        <div>Emails Google still allows today: <b>${S.admin.mailQuota < 0 ? 'unknown' : S.admin.mailQuota}</b></div>
+        <div id="c-run-res" class="mt-1 text-slate-600"></div>
+      </div>
+      <div class="flex flex-wrap justify-end gap-2"><button class="btn btn-secondary" id="c-run" data-busy="Checking…">Run the check now</button><button class="btn btn-primary" data-sv="remind" data-busy="Saving…">Save</button></div>
+    </div></div>
+    <div class="card"><div class="card-h"><span class="card-t">Renewal contact (shown to stores and in emails)</span></div><div class="space-y-3 p-4">
+      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div><label class="label" for="c-se">Support email</label><input id="c-se" class="input" type="email" value="${h(c.supportEmail)}" placeholder="support@yourbiz.com"></div>
+        <div><label class="label" for="c-sp">Support phone / GCash</label><input id="c-sp" class="input" maxlength="60" value="${h(c.supportPhone)}" placeholder="0917 123 4567"></div>
+      </div>
+      <div><label class="label" for="c-note">Renewal note</label><textarea id="c-note" class="input" rows="3" maxlength="1000">${h(c.renewalNote)}</textarea></div>
+      <div class="flex justify-end"><button class="btn btn-primary" data-sv="contact" data-busy="Saving…">Save</button></div>
+    </div></div>
+    <div class="card"><div class="card-h"><span class="card-t">Terms & Conditions</span><span class="text-xs text-slate-500">${c.termsCustom ? 'Your own text' : 'Built-in text'}${c.termsUpdated ? ' · updated ' + fmtDate(c.termsUpdated) : ''}</span></div><div class="space-y-3 p-4">
+      <p class="text-xs text-slate-500">"## " starts a heading, **text** is bold, a blank line starts a new paragraph. Saving a change sets the "Last updated" date to today.</p>
+      <textarea id="c-terms" class="input font-mono text-xs" rows="14">${h(c.termsText)}</textarea>
+      <div class="flex flex-wrap justify-end gap-2">${c.termsCustom ? '<button class="btn btn-ghost" id="c-terms-reset" data-busy="">Use the built-in text</button>' : ''}<button class="btn btn-secondary" id="c-terms-prev">Preview</button><button class="btn btn-primary" data-sv="terms" data-busy="Saving…">Save Terms</button></div>
+    </div></div>
+  </div>`;
+  const save = (btn, d, msg) => busy(btn, Api.authed('adminSaveConfig', d).then(cfg => { S.admin.config = cfg; S.terms = null; renderAdminSettings(); toast(msg); }).catch(showErr));
+  $$('[data-sv]', box).forEach(b => b.onclick = () => {
+    const k = b.dataset.sv;
+    if (k === 'signup') save(b, { allowRegistration: $('#c-reg').checked, trialPlanId: $('#c-trial').value, currency: $('#c-cur').value }, 'Sign-up settings saved');
+    if (k === 'remind') save(b, { warnDays: $('#c-warn').value, reminderDays: $('#c-days').value, emailReminders: $('#c-mail').checked }, 'Reminder settings saved');
+    if (k === 'contact') save(b, { supportEmail: $('#c-se').value, supportPhone: $('#c-sp').value, renewalNote: $('#c-note').value }, 'Renewal contact saved');
+    if (k === 'terms') save(b, { termsText: $('#c-terms').value }, 'Terms saved');
+  });
+  const rs = $('#c-terms-reset', box);
+  if (rs) rs.onclick = async () => { if (await confirmBox('Use the built-in Terms?', 'Your own text is replaced by the built-in Terms & Conditions.', 'Use built-in')) save(rs, { termsText: '' }, 'Built-in Terms restored'); };
+  $('#c-terms-prev', box).onclick = () => { const m = openModal({ title: 'Preview: Terms & Conditions', size: 'lg', body: mdLite($('#c-terms').value), footer: '<button class="btn btn-primary" data-close>Close</button>' }); $('[data-close]', m.el).onclick = () => m.close(); };
+  $('#c-run', box).onclick = e => busy(e.currentTarget, Api.authed('adminRunReminders').then(r => {
+    $('#c-run-res').innerHTML = `Checked ${plural(r.checked, 'store')} · marked ${r.markedExpired} expired · sent ${plural(r.emailed, 'email')}${r.emailsOn ? '' : ' (emails are off)'}${r.skippedQuota ? ` · ${r.skippedQuota} waiting for tomorrow's email quota` : ''}${r.errors.length ? `<div class="text-rose-700">${r.errors.map(h).join('<br>')}</div>` : ''}`;
+    toast('Check finished'); loadAdmin(true);
+  }).catch(showErr));
+}
+
+App.start();
+</script>
+</body>
+</html>
