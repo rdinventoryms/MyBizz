@@ -1112,7 +1112,7 @@ function receiptField(prefix, hasReceipt = false) {
   return `<div id="${prefix}-receipt-field" class="hidden rounded-lg border border-slate-200 bg-slate-50 p-3">
     <label for="${prefix}-receipt" class="label">Upload Payment Receipt</label>
     <input id="${prefix}-receipt" type="file" accept="image/png,image/jpeg,image/webp" class="block w-full text-sm">
-    <p class="mt-1 text-xs text-slate-600">Optional. PNG, JPEG or WebP, up to 4 MB.${hasReceipt ? ' A new image replaces the saved receipt.' : ''}</p>
+    <p class="mt-1 text-xs text-slate-600">Optional. PNG, JPEG or WebP, up to 4 MB.${hasReceipt ? ' A new image is added to this order’s receipts; earlier ones are kept.' : ''}</p>
     ${hasReceipt ? '<button type="button" class="btn btn-secondary btn-sm mt-2" data-receipt-preview>Preview Receipt</button>' : ''}
   </div>`;
 }
@@ -1139,7 +1139,77 @@ function saveWithReceipt(input, include, action, args, payload) {
   });
 }
 
-function previewReceipt(orderId) { return receiptLightbox('Payment receipt', () => Api.authed('paymentReceipt', orderId)); }
+/** A receipt picture from a file input: small PNG / JPEG / WebP files as they are, bigger pictures made smaller (JPEG). */
+function receiptImageOf(input) {
+  const f = input.files[0];
+  if (!f) return Promise.resolve('');
+  return ['image/png', 'image/jpeg', 'image/webp'].includes(f.type) && f.size <= 1.5 * 1024 * 1024 ? readReceipt(input) : resizeImage(f, 2000);
+}
+/* ---------- Order receipts: every payment and refund receipt of an order, oldest first ---------- */
+const receiptCountOf = o => num(o.receiptCount) || (o.receiptUrl ? 1 : 0);
+const RECEIPT_TONES = { Initial: 'bg-brand-50 text-brand-800', Payment: 'bg-emerald-50 text-emerald-800', Refund: 'bg-sky-50 text-sky-800' };
+const receiptButtonLabel = (o, text = 'Preview Receipt') => {
+  const n = receiptCountOf(o);
+  return `${text}${n > 1 ? ` <span class="ml-1 inline-grid min-w-[1.25rem] place-items-center rounded-full bg-brand-600 px-1 text-[10px] font-bold leading-4 text-white" aria-label="${n} receipts">${n}</span>` : ''}`;
+};
+function fmtStamp(s) {
+  const t = /(\d{2}):(\d{2})/.exec(String(s || '').slice(10));
+  return fmtDate(s) + (t ? ` · ${(+t[1] % 12) || 12}:${t[2]} ${+t[1] < 12 ? 'AM' : 'PM'}` : '');
+}
+function dataUrlBlob(data) {
+  const m = /^data:(image\/[a-z]+);base64,([A-Za-z0-9+=\/]*)$/.exec(String(data || ''));
+  if (!m) throw new Error('This receipt cannot be saved.');
+  const bin = atob(m[2]), bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Blob([bytes], { type: m[1] });
+}
+const imageExtension = type => type === 'image/jpeg' ? 'jpg' : type === 'image/webp' ? 'webp' : 'png';
+function previewReceipt(orderId, bundle) { return receiptGallery(orderId, bundle); }
+/** Preview Receipt: all receipts of an order with their type, amount and time; each one opens full size or downloads. */
+function receiptGallery(orderId, bundle) {
+  const m = openModal({ title: 'Receipts', size: 'xl', body: '<p role="status" class="p-6 text-center text-sm text-slate-600">Loading receipts…</p>',
+    footer: '<button type="button" class="btn btn-primary" data-close>Close</button>' });
+  $('[data-close]', m.el).onclick = () => m.close();
+  const ready = bundle && bundle.order && Array.isArray(bundle.order.receipts) ? Promise.resolve(bundle) : Api.authed('getOrder', orderId);
+  ready.then(b => {
+    if (!m.el.isConnected) return;
+    const o = b.order, list = o.receipts || [], cache = [];
+    $('.m-title', m.el).textContent = `Receipts · ${o.invoiceNo}`;
+    if (!list.length) { m.body.innerHTML = '<p class="p-6 text-center text-sm text-slate-600">This order has no receipts yet. Add one when you record a payment or a refund.</p>'; return; }
+    m.body.innerHTML = `<p class="mb-3 text-sm text-slate-600">${plural(list.length, 'receipt')} for <b>${h(o.minerName)}</b>, oldest first. Click a picture to open it full size. Download saves a copy on this device, in the image save folder chosen in Settings.</p>
+      <ol class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">${list.map((r, i) => `<li class="flex flex-col overflow-hidden rounded-lg border border-slate-200 bg-white" data-rc="${i}">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50 px-3 py-2 text-sm">
+          <span class="flex flex-wrap items-center gap-1"><span class="badge ${RECEIPT_TONES[r.type] || RECEIPT_TONES.Payment}">${h(r.type)}</span>${r.label && r.label !== r.type ? `<span class="text-xs text-slate-500">${h(r.label)}</span>` : ''}</span>
+          <b class="${r.type === 'Refund' ? 'text-sky-800' : 'text-emerald-700'}">${r.amount === null || r.amount === undefined ? '' : (r.type === 'Refund' ? '−' : '') + money(r.amount)}</b></div>
+        <button type="button" class="grid h-48 place-items-center bg-slate-100 p-2" data-rc-open aria-label="Open ${h(r.type)} receipt ${i + 1} full size"><span class="text-sm text-slate-500" data-rc-img>Loading…</span></button>
+        <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2"><span class="text-xs text-slate-600">${fmtStamp(r.at)}</span>
+          <button type="button" class="btn btn-secondary btn-sm" data-rc-download disabled>Download</button></div></li>`).join('')}</ol>`;
+    const get = i => cache[i] || (cache[i] = Api.authed('orderReceipt', o.orderId, list[i].id).then(data => {
+      if (!/^data:image\/(png|jpeg|webp);base64,/.test(data)) throw new Error('This receipt cannot be previewed.');
+      return data;
+    }));
+    const fileName = (r, i, data) => `${String(o.invoiceNo || 'order').replace(/[^a-z0-9_-]+/gi, '-')}-${r.type.toLowerCase()}-receipt-${i + 1}.${imageExtension(/^data:([^;]+);/.exec(data)[1])}`;
+    $$('[data-rc]', m.body).forEach(card => {
+      const i = +card.dataset.rc, r = list[i];
+      $('[data-rc-open]', card).onclick = () => receiptLightbox(`${r.type} receipt · ${fmtStamp(r.at)}`, () => get(i));
+      $('[data-rc-download]', card).onclick = e => busy(e.currentTarget, get(i).then(data => saveImageFile(dataUrlBlob(data), fileName(r, i, data)))
+        .then(saved => { if (saved === false) toast('Receipt not saved.', 'warn'); }).catch(showErr));
+    });
+    let next = 0;
+    const worker = () => {                                                 // three pictures at a time
+      if (next >= list.length || !m.el.isConnected) return Promise.resolve();
+      const i = next++, card = $(`[data-rc="${i}"]`, m.body);
+      return get(i).then(data => {
+        const img = document.createElement('img');
+        img.alt = `${list[i].type} receipt ${i + 1}`; img.className = 'max-h-44 max-w-full object-contain'; img.src = data;
+        $('[data-rc-img]', card).replaceWith(img);
+        $('[data-rc-download]', card).disabled = false;
+      }, err => { $('[data-rc-img]', card).textContent = err.message || 'This receipt could not be loaded.'; }).then(worker);
+    };
+    Promise.all([worker(), worker(), worker()]);
+  }).catch(e => { if (m.el.isConnected) { m.close(); showErr(e); } });
+  return m;
+}
 /** A receipt picture in a modal (fit to window, or actual size). load() resolves to an image data URL. */
 function receiptLightbox(title, load, intro = '', actions = '') {
   const m = openModal({ title, size: 'xl',
@@ -1581,7 +1651,7 @@ const pickImageFolder = () => window.showDirectoryPicker({ id: 'mybizz-images', 
 async function saveImageInFolder(folder, name, image) {
   async function write() {
     for (let suffix = 1; ; suffix++) {
-      const filename = suffix === 1 ? name : name.slice(0, -4) + ' (' + suffix + ').png';
+      const dot = name.lastIndexOf('.'), filename = suffix === 1 ? name : dot > 0 ? name.slice(0, dot) + ' (' + suffix + ')' + name.slice(dot) : name + ' (' + suffix + ')';
       try { await folder.getFileHandle(filename); continue; }
       catch (error) {
         if (error.name === 'TypeMismatchError') continue;
@@ -1606,21 +1676,22 @@ function downloadBrowserImage(png, name) {
 }
 function chooseImageSave(png, name, key, preference, warning) {
   const supported = directoryPickerAvailable(), folder = supported ? preference?.handle : null;
+  const kind = png.type === 'image/jpeg' ? 'JPEG' : png.type === 'image/webp' ? 'WebP' : 'PNG';
   const share = typeof navigator.share === 'function' && typeof navigator.canShare === 'function'
-    ? { files: [new File([png], name, { type: 'image/png' })] } : null;
+    ? { files: [new File([png], name, { type: png.type || 'image/png' })] } : null;
   return new Promise(resolve => {
     let saved = false, working = false;
-    const m = openModal({ title: 'Save PNG image', size: 'sm',
+    const m = openModal({ title: `Save ${kind} image`, size: 'sm',
       body: `<div class="space-y-2 text-sm"><p class="break-all font-semibold">${h(name)}</p>
-        <p>${supported ? 'Choose a folder for future invoice and chart images, or use your browser’s Downloads.' : 'Folder selection is unavailable in this browser. Use the browser download or the system share menu to save your image.'}</p>
+        <p>${supported ? 'Choose a folder for future invoice, chart and receipt images, or use your browser’s Downloads.' : 'Folder selection is unavailable in this browser. Use the browser download or the system share menu to save your image.'}</p>
         ${folder ? `<p>Preferred folder: <strong>${h(folder.name)}</strong></p>` : ''}
         ${supported ? '<label class="flex items-center gap-2"><input type="checkbox" data-remember> Remember Downloads on this browser</label>' : ''}
-        <p class="text-xs text-slate-600">On a phone, you can also open the downloaded PNG and use the share menu to save it to Photos.</p>
+        <p class="text-xs text-slate-600">On a phone, you can also open the downloaded ${kind} and use the share menu to save it to Photos.</p>
         <p data-message class="text-sm font-medium text-amber-900" role="status">${h(warning || '')}</p></div>`,
       footer: `${folder ? '<button class="btn btn-secondary" data-allow-folder>Allow folder and save</button>' : ''}
         ${supported ? `<button class="btn btn-primary" data-choose-folder>${folder ? 'Choose another folder' : 'Choose folder'}</button>` : ''}
         ${share && navigator.canShare(share) ? '<button class="btn btn-secondary" data-share-image>Share / Save to Photos</button>' : ''}
-        <button class="btn btn-secondary" data-browser-save>Download PNG</button>`,
+        <button class="btn btn-secondary" data-browser-save>Download ${kind}</button>`,
       beforeClose: () => !working, onClose: () => resolve(saved) });
     const finish = () => { saved = true; m.close(); };
     const run = task => async event => {
@@ -1630,7 +1701,7 @@ function chooseImageSave(png, name, key, preference, warning) {
       button.disabled = true;
       try { await task(); }
       catch (error) {
-        if (error.name !== 'AbortError') $('[data-message]', m.body).textContent = 'Could not save here. Try another folder or Download PNG.';
+        if (error.name !== 'AbortError') $('[data-message]', m.body).textContent = `Could not save here. Try another folder or Download ${kind}.`;
       } finally { working = false; button.disabled = false; }
     };
     const allow = $('[data-allow-folder]', m.el), choose = $('[data-choose-folder]', m.el), shareButton = $('[data-share-image]', m.el);
@@ -1660,6 +1731,10 @@ async function saveCanvasPng(canvas, name) {
   const key = Session.user?.userId;
   const png = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
   if (!png) throw new Error('The PNG export could not be created.');
+  return saveImageFile(png, name, key);
+}
+/** Save an image (PNG, JPEG or WebP blob) with this browser's save preference: the chosen folder, Downloads, or ask. */
+async function saveImageFile(png, name, key = Session.user?.userId) {
   if (!key || key !== Session.user?.userId) return false;
   const supported = directoryPickerAvailable(), preference = supported ? await imageFolderPreference(key) : null;
   if (key !== Session.user?.userId) return false;
@@ -1846,7 +1921,7 @@ function renderOrderList() {
       <td class="td whitespace-nowrap">${payBadge(o)}${late ? ` <span class="badge bg-rose-600 text-white" title="${plural(late, 'day')} past the due date">Overdue · ${late} d</span>` : ''}
         ${overpaymentPending(o) ? `<div class="mt-1 text-xs font-semibold text-amber-800">${money(overpaymentPending(o))} to refund</div>` : ''}
         ${processRefund(o, 'mt-1')}
-        ${o.receiptUrl ? `<button type="button" class="mt-1 block text-xs font-semibold text-brand-700 hover:underline" data-order-receipt="${h(o.orderId)}" aria-label="Preview receipt for ${h(o.invoiceNo)}">Preview Receipt</button>` : ''}</td><td class="td">${fulfillmentControl(o)}</td></tr>`; }).join('')}</tbody>
+        ${receiptCountOf(o) ? `<button type="button" class="mt-1 flex items-center text-xs font-semibold text-brand-700 hover:underline" data-order-receipt="${h(o.orderId)}" title="Preview receipts for ${h(o.invoiceNo)}">${receiptButtonLabel(o)}</button>` : ''}</td><td class="td">${fulfillmentControl(o)}</td></tr>`; }).join('')}</tbody>
     <tfoot class="bg-slate-50 text-sm font-semibold"><tr><td class="td" colspan="4">${plural(rows.length, 'order')}${tile[0] === 'waitingRefund' ? ` · ${money(rows.reduce((s, o) => s + overpaymentPending(o), 0))} to refund` : ''}</td>
       <td class="td text-right">${money(sum('total'))}</td><td class="td text-right">${money(sum('amountPaid'))}</td><td class="td text-right">${money(sum('balance'))}</td>
       <td class="td text-right text-sky-800">${rows.some(o => refundedTotalOf(o) > 0) ? money(rows.reduce((s, o) => s + refundedTotalOf(o), 0)) : ''}</td><td colspan="2"></td></tr></tfoot>
@@ -1870,7 +1945,7 @@ function mobileOrderCards(rows, shipping = false, extra = () => '') {
         : cell('Total', o.total) + cell('Paid', paid) + cell('Balance', o.balance)}</dl>
       ${shipping ? '' : `<div class="flex flex-wrap items-center justify-between gap-2">
         ${fulfillmentControl(o)}${extra(o, '')}
-        ${o.receiptUrl ? `<button type="button" class="btn btn-secondary btn-sm" data-order-receipt="${h(o.orderId)}">Preview receipt</button>` : ''}</div>`}
+        ${receiptCountOf(o) ? `<button type="button" class="btn btn-secondary btn-sm" data-order-receipt="${h(o.orderId)}">${receiptButtonLabel(o)}</button>` : ''}</div>`}
     </div>`;
   }).join('')}</div>`;
 }
@@ -1942,7 +2017,7 @@ function drawOrder(m, b) {
   $('.m-title', m.el).textContent = `Order ${o.invoiceNo}`;
   m.body.innerHTML = `
     <div class="mb-4 flex flex-wrap items-center gap-2">${payBadge(o)}<span class="break-all text-sm text-slate-500">${fmtOrderDate(o)} · ${h(o.orderId)}</span>
-      ${o.receiptUrl ? '<button type="button" class="btn btn-secondary btn-sm ml-auto" data-receipt-preview>Preview Receipt</button>' : ''}</div>
+      ${receiptCountOf(o) ? `<button type="button" class="btn btn-secondary btn-sm ml-auto" data-receipt-preview>${receiptButtonLabel(o)}</button>` : ''}</div>
     <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
       <div class="rounded-lg bg-slate-50 p-3 text-sm">
         <div class="label">Miner</div><div class="font-semibold">${h(o.minerName)}</div>
@@ -1993,13 +2068,17 @@ function drawOrder(m, b) {
         <div><label class="label" for="p-meth">Payment method</label><select id="p-meth" class="input" required><option value="" selected>Select Payment Method</option>${methods.map(x => `<option>${h(x)}</option>`).join('')}</select></div>
         <div><label class="label" for="p-date">Date</label><input id="p-date" class="input" type="date" value="${businessToday()}"></div>
         <button class="btn btn-primary" data-busy="Saving…" data-w>Add payment</button>
-      </div><p id="p-refund-hint" class="mt-2 text-sm font-medium text-amber-800 empty:hidden" aria-live="polite"></p></form>` : ''}`;
+      </div><p id="p-refund-hint" class="mt-2 text-sm font-medium text-amber-800 empty:hidden" aria-live="polite"></p>
+      <div class="mt-3"><label for="p-receipt" class="label">Payment receipt <span class="font-normal text-slate-400">(optional)</span></label>
+        <input id="p-receipt" type="file" accept="image/png,image/jpeg,image/webp" class="block w-full text-sm">
+        <p class="mt-1 text-xs text-slate-600">Saved in your store’s Google Drive folder and added to this order’s receipts.</p>
+        <img id="p-thumb" alt="Selected payment receipt" class="mt-2 hidden max-h-32 rounded-lg border border-slate-200 bg-white object-contain"></div></form>` : ''}`;
   m.setFooter(`<button class="btn btn-danger" data-delete data-w>Delete Order</button>${o.orderStatus !== 'Cancelled' ? '<button class="btn btn-danger mr-auto" data-cancel data-w>Cancel order</button><button class="btn btn-secondary" data-edit data-w>Edit order</button>' : ''}
     <button class="btn btn-secondary" data-close>Close</button><button class="btn btn-primary" data-inv>Print invoice</button>`);
   $('[data-close]', m.el).onclick = () => m.close();
   $('[data-inv]', m.el).onclick = () => openInvoice(b);
   const receipt = $('[data-receipt-preview]', m.el);
-  if (receipt) receipt.onclick = () => previewReceipt(o.orderId);
+  if (receipt) receipt.onclick = () => previewReceipt(o.orderId, b);
   const eb = $('[data-edit]', m.el);
   if (eb) eb.onclick = () => busy(eb, Api.authed('listProducts').then(p => { S.products = p; orderEditor(m, b); }).catch(showErr));
   const extend = $('[data-extend-payment]', m.el);
@@ -2017,11 +2096,20 @@ function drawOrder(m, b) {
       $('#p-refund-hint', pf).textContent = extra > 0 ? `${money(extra)} of this payment will be due for refund.` : '';
     };
     if (exact) exact.onclick = () => { amtInput.value = o.balance; amtInput.oninput(); methInput.focus(); };
+    const file = $('#p-receipt', pf), thumb = $('#p-thumb', pf);
+    let reading = null;
+    file.onchange = () => {
+      thumb.classList.add('hidden');
+      reading = file.files.length ? receiptImageOf(file).then(data => { thumb.src = data; thumb.classList.remove('hidden'); return data; })
+        .catch(err => { file.value = ''; reading = null; toast(err && err.message ? err.message : 'This file cannot be read as a picture.', 'error'); return ''; }) : null;
+    };
     pf.onsubmit = e => {
       e.preventDefault();
       const amt = round2(num(amtInput.value));
-      busy($('button[data-busy]', pf), Api.authed('addPayment', o.orderId, { amount: amt, method: methInput.value, date: $('#p-date', pf).value }).then(nb => {
-        toast(`Payment of ${money(amt)} recorded`); refreshPaymentDetails(m, nb);
+      const send = Promise.resolve(reading).then(picture => Api.authed('addPayment', o.orderId,
+        { amount: amt, method: methInput.value, date: $('#p-date', pf).value, receipt: picture || undefined }));
+      busy($('button[data-busy]', pf), send.then(nb => {
+        toast(`Payment of ${money(amt)} recorded${reading ? ' with its receipt' : ''}`); refreshPaymentDetails(m, nb);
       }).catch(showErr));
     };
   }
@@ -2073,7 +2161,7 @@ function refundEditor(parent, order, preferType) {
       </div>
       <div class="rounded-lg border border-slate-200 bg-slate-50 p-3"><label for="refund-receipt" class="label">Refund receipt screenshot <span class="font-normal text-slate-400">(optional, recommended)</span></label>
         <input id="refund-receipt" type="file" accept="image/png,image/jpeg,image/webp" class="block w-full text-sm">
-        <p class="mt-1 text-xs text-slate-600">Saved in your store's Google Drive folder and linked to this refund.</p>
+        <p class="mt-1 text-xs text-slate-600">Saved in your store's Google Drive folder, linked to this refund and added to the order’s receipts.</p>
         <img id="refund-thumb" alt="Selected refund receipt" class="mt-2 hidden max-h-40 rounded-lg border border-slate-200 bg-white object-contain"></div>
       <p class="text-xs text-slate-500">The refund is recorded as an expense: it lowers Cash on hand and Net Income.</p>
     </form>`, footer: '<button type="button" class="btn btn-secondary" data-close>Cancel</button><button type="submit" class="btn btn-primary" form="refund-form" data-save data-busy="Saving…" data-w>Record refund</button>' });
@@ -2214,7 +2302,7 @@ function orderEditor(parent, b) {
           <div id="oe-amt-w"><label class="label" for="oe-amt">Total paid so far</label><input id="oe-amt" type="number" min="0" step="0.01" class="input" value="${h(ed.amountPaid)}"></div>
           <div id="oe-meth-w"><label class="label" for="oe-meth">Extra money paid with</label><select id="oe-meth" class="input"><option value="">Choose…</option>${methods.map(x => `<option>${h(x)}</option>`).join('')}</select></div>
         </div>
-        ${receiptField('oe', !!o.receiptUrl)}
+        ${receiptField('oe', receiptCountOf(o) > 0)}
         <div id="oe-tot" class="rounded-lg bg-slate-50 p-3 text-sm"></div>
         <div class="card overflow-hidden">${invoicePreviewCard('oe-prev')}</div>
       </section>
@@ -2341,7 +2429,7 @@ function deleteOrderFlow(parent, b) {
   const recorded = b.payments.filter(isActivePayment).reduce((sum, entry) => sum + num(entry.amount), 0);
   const refunds = b.payments.reduce((sum, entry) => sum + (entry.type === 'Expense' ? num(entry.amount) : 0), 0);
   const m = openModal({ title: 'Delete ' + o.invoiceNo + '?', size: 'sm',
-    body: `<p class="mb-3 text-sm">This permanently removes the order.${o.receiptUrl ? ' Its payment receipt will move to Drive trash.' : ''} Handle any actual refund through your payment provider.</p>
+    body: `<p class="mb-3 text-sm">This permanently removes the order.${receiptCountOf(o) ? ` Its ${receiptCountOf(o) > 1 ? receiptCountOf(o) + ' receipts' : 'receipt'} will move to Drive trash.` : ''} Handle any actual refund through your payment provider.</p>
       <dl class="space-y-2 rounded-lg bg-slate-50 p-3 text-sm">
         <div class="flex justify-between gap-2"><dt>Units returned to stock</dt><dd>${units}</dd></div>
         <div class="flex justify-between gap-2"><dt>Recorded payments removed</dt><dd>${money(recorded)}</dd></div>
@@ -3158,7 +3246,7 @@ function viewSettings(v) {
     <div class="card-h"><h2 class="card-t">Download / Image Save Folder</h2></div>
     <div class="space-y-2 p-4">
       <p class="break-words text-sm font-semibold" data-folder-status role="status">Checking this browser’s preference…</p>
-      <p class="text-xs text-slate-600">For invoice and finance chart PNGs on this browser and device.</p>
+      <p class="text-xs text-slate-600">For invoice and finance chart PNGs and downloaded receipts on this browser and device.</p>
       <div class="flex flex-wrap gap-2">
         <button type="button" class="btn btn-primary btn-sm" data-settings-folder hidden>Choose folder</button>
         <button type="button" class="btn btn-secondary btn-sm" data-settings-downloads hidden>Use Downloads</button>
