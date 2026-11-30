@@ -49,8 +49,13 @@
 <style>
   body { -webkit-tap-highlight-color: transparent; }
   input[type=number]::-webkit-inner-spin-button { opacity: 1; }
-  #topbar { position: fixed; top: 0; left: 0; right: 0; height: 3px; z-index: 100; background: linear-gradient(90deg, #0f9aa8 0%, #6cc96a 50%, #0f9aa8 100%); background-size: 200% 100%; animation: bar 1s linear infinite; }
-  @keyframes bar { to { background-position: -200% 0; } }
+  body.api-loading { overflow: hidden; }
+  #loading-overlay { position: fixed; inset: 0; z-index: 110; display: grid; place-items: center; background: rgba(23,51,58,.44); cursor: wait; touch-action: none; }
+  #loading-overlay[hidden] { display: none; }
+  #loading-overlay .loading-panel { display: flex; align-items: center; gap: 12px; padding: 16px 22px; background: white; border-radius: 16px; box-shadow: 0 18px 48px rgba(23,51,58,.24); font-size: 14px; font-weight: 600; }
+  #loading-overlay .spin { width: 24px; height: 24px; color: #0f858e; }
+  #of-all[aria-pressed="true"] { color: #0a5660; background: #e7f8f9; border-color: #b2e2e6; }
+  @media (prefers-reduced-motion: reduce) { .spin { animation: none !important; } }
   .spin { width: 14px; height: 14px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: sp .7s linear infinite; display: inline-block; }
   @keyframes sp { to { transform: rotate(360deg); } }
 
@@ -99,7 +104,7 @@
 <style id="page-style"></style>
 </head>
 <body class="bg-[#f3f7f8] font-sans text-ink antialiased">
-<div id="topbar" class="hidden"></div>
+<div id="loading-overlay" tabindex="-1" hidden><div class="loading-panel" role="status"><span class="spin" aria-hidden="true"></span>Loading…</div></div>
 <div id="app"><div id="boot" style="padding:48px 16px;text-align:center;color:#64748b;font:14px Arial,sans-serif">Loading…</div></div>
 <script>
   window.addEventListener('error', function (e) {
@@ -131,9 +136,26 @@ const CONFIG = {
  * API ADAPTER  - the only place that knows how the server is reached
  * ===================================================================== */
 const Api = (() => {
-  let pending = 0;
+  let pending = 0, focusBeforeLoading = null;
   const inGas = () => !!(window.google && google.script && google.script.run);
-  function progress(d) { pending = Math.max(0, pending + d); document.getElementById('topbar').classList.toggle('hidden', pending === 0); }
+  function showLoading(active) {
+    const overlay = document.getElementById('loading-overlay');
+    if (overlay.hidden === !active) return;
+    const app = document.getElementById('app'), modals = document.getElementById('modal-root');
+    if (active) focusBeforeLoading = document.activeElement;
+    overlay.hidden = !active;
+    document.body.classList.toggle('api-loading', active);
+    app.setAttribute('aria-busy', String(active));
+    app.inert = modals.inert = active;
+    if (active) overlay.focus({ preventScroll: true });
+    else {
+      const modal = modalStack[modalStack.length - 1];
+      const canRestore = focusBeforeLoading && focusBeforeLoading.isConnected && (!modal || modal.el.contains(focusBeforeLoading));
+      const target = canRestore ? focusBeforeLoading : modal ? modal.el.querySelector('.m-x') : null;
+      if (target) target.focus({ preventScroll: true });
+      focusBeforeLoading = null;
+    }
+  }
   function err(message, code) { const e = new Error(message || 'Something went wrong. Please try again.'); e.code = code || 'Error'; return e; }
   function transport(fn, args) {
     if (inGas()) {
@@ -150,10 +172,13 @@ const Api = (() => {
       .then(t => { try { return JSON.parse(t); } catch (e) { throw err('Unexpected answer from the server. Check that the web app is deployed with "Who has access: Anyone".', 'SERVER'); } });
   }
   function call(fn, ...args) {
-    progress(1);
-    return transport(fn, args)
+    pending++;
+    showLoading(true);
+    return Promise.resolve().then(() => transport(fn, args))
       .then(res => { if (res && res.ok) return res.result; throw err(res && res.error, res && res.code); })
-      .finally(() => progress(-1));
+      .finally(() => {
+        if (--pending === 0) setTimeout(() => { if (pending === 0) showLoading(false); }, 0);
+      });
   }
   const WRITES = new Set(['saveProduct', 'deleteProduct', 'uploadProductImage', 'adjustStock', 'createOrder', 'addPayment', 'cancelOrder',
     'saveExpense', 'deleteFinanceEntry', 'saveStoreSettings', 'saveStoreLogo', 'editOrder', 'deleteOrder', 'updateFulfillment']);
@@ -297,6 +322,10 @@ function openModal({ title, body = '', footer = '', size = 'md', onClose, before
 }
 function closeAllModals() { while (modalStack.length) modalStack[modalStack.length - 1].close(); }
 document.addEventListener('keydown', e => {
+  if (document.body.classList.contains('api-loading')) {
+    if (e.key === 'Escape' || e.key === 'Tab') e.preventDefault();
+    return;
+  }
   const modal = modalStack[modalStack.length - 1];
   if (!modal) return;
   if (e.key === 'Escape') { e.preventDefault(); modal.dismiss(); }
@@ -337,10 +366,15 @@ function resizeImage(file, max = 1000, type = 'image/jpeg') {
     img.src = url;
   });
 }
-function thumb(url, size = 'h-12 w-12') {
-  return url
-    ? `<img src="${h(url)}" alt="" loading="lazy" referrerpolicy="no-referrer" class="${size} shrink-0 rounded-lg object-cover bg-slate-100" onerror="this.outerHTML='<div class=&quot;${size} shrink-0 rounded-lg bg-slate-100&quot;></div>'">`
-    : `<div class="${size} shrink-0 rounded-lg bg-slate-100 grid place-items-center text-slate-300"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></svg></div>`;
+const PRODUCT_PLACEHOLDER = 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http:\/\/www.w3.org/2000/svg" viewBox="0 0 160 160">
+  <defs><linearGradient id="lilac" x2="1" y2="1"><stop stop-color="#f8f3ff"/><stop offset="1" stop-color="#ece2ff"/></linearGradient></defs>
+  <rect width="160" height="160" fill="url(#lilac)"/><circle cx="80" cy="80" r="54" fill="#fff" opacity=".65"/>
+  <path d="M53 60h54l9 51a9 9 0 0 1-9 10H53a9 9 0 0 1-9-10Z" fill="#e3d3ff" stroke="#674397" stroke-width="3.5" stroke-linejoin="round"/>
+  <path d="M66 67V54a14 14 0 0 1 28 0v13M80 81v21M69 91.5h22" fill="none" stroke="#674397" stroke-width="3.5" stroke-linecap="round"/>
+</svg>`);
+function thumb(url, size = 'h-12 w-12', lazy = true) {
+  return `<img src="${h(url || PRODUCT_PLACEHOLDER)}" alt="" ${lazy ? 'loading="lazy"' : ''} referrerpolicy="no-referrer"
+    class="${size} shrink-0 rounded-lg object-contain bg-slate-100"${url ? ` data-fallback="${h(PRODUCT_PLACEHOLDER)}" onerror="this.onerror=null;this.src=this.dataset.fallback"` : ''}>`;
 }
 function payBadge(o) {
   if (o.orderStatus === 'Cancelled') return '<span class="badge bg-slate-100 text-slate-600">Cancelled</span>';
@@ -555,7 +589,7 @@ function renderLogin(msg) {
         <form id="f-login" class="space-y-3">
           <div><label class="label" for="l-email">Email</label><input id="l-email" class="input" type="email" autocomplete="username" required placeholder="you@store.com"></div>
           <div><label class="label" for="l-pin">6-digit PIN</label><input id="l-pin" class="input tracking-[.4em]" type="password" inputmode="numeric" autocomplete="current-password" maxlength="6" pattern="\\d{6}" required placeholder="••••••"></div>
-          <button class="btn btn-primary w-full py-2.5" data-busy="Logging in…">Log in</button>
+          <p class="text-center text-xs text-slate-500" id="l-pin-help">Sign-in starts after the sixth digit.</p>
           <p class="text-center text-xs text-slate-500">Forgot your PIN? Ask the administrator to reset it.</p>
         </form>
         <form id="f-reg" class="hidden space-y-3">
@@ -586,12 +620,21 @@ function renderLogin(msg) {
     $('#f-login').classList.toggle('hidden', b.dataset.tab !== 'login');
     $('#f-reg').classList.toggle('hidden', b.dataset.tab !== 'register');
   });
-  $('#f-login').onsubmit = e => {
-    e.preventDefault();
-    const email = $('#l-email').value.trim(), pin = $('#l-pin').value.trim();
-    if (!/^\d{6}$/.test(pin)) return toast('Your PIN is 6 digits.', 'error');
-    busy($('#f-login button[data-busy]'), Api.call('login', email, pin).then(startSession).catch(showErr));
+  const loginForm = $('#f-login'), loginEmail = $('#l-email'), loginPin = $('#l-pin');
+  loginPin.setAttribute('aria-describedby', 'l-pin-help');
+  let signingIn = false;
+  const tryLogin = () => {
+    const email = loginEmail.value.trim(), pin = loginPin.value.trim();
+    if (signingIn || !/^\d{6}$/.test(pin) || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return;
+    signingIn = true;
+    Api.call('login', email, pin).then(startSession).catch(e => {
+      loginPin.value = '';
+      showErr(e);
+    }).finally(() => { signingIn = false; });
   };
+  loginPin.oninput = loginPin.onchange = loginEmail.onchange = tryLogin;
+  loginForm.onsubmit = e => { e.preventDefault(); tryLogin(); };
+  loginForm.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); tryLogin(); } };
   $('#f-reg').onsubmit = e => {
     e.preventDefault();
     const d = { businessName: $('#r-biz').value, ownerName: $('#r-owner').value, phone: $('#r-phone').value, email: $('#r-email').value, pin: $('#r-pin').value.trim(), agreeTerms: $('#r-terms').checked };
@@ -606,6 +649,7 @@ function renderLogin(msg) {
 }
 function startSession(res) {
   Session.token = res.token; Session.user = res.user; Session.imp = null; Session.save();
+  resetViewState();
   S.warned = false;
   applyBoot(res.boot);
   App.enter();
@@ -860,19 +904,31 @@ function addToCart(sku) {
   S.draft.items.push({ sku, qty: 1, unitPrice: p.price });
   saveDraft(); renderPickList(); renderCart(); renderTotals();
 }
+function orderStockPreview(available, quantity) {
+  if (quantity !== '' && (!Number.isSafeInteger(Number(quantity)) || Number(quantity) < 1)) return '<span class="font-semibold text-rose-700">Enter a whole quantity</span>';
+  const left = available - num(quantity);
+  return left < 0
+    ? `<span class="font-semibold text-rose-700">Only ${available} available</span>`
+    : `${left} left after this order`;
+}
+function orderQuantityIssue(item, available) {
+  const qty = Number(item.qty);
+  return !Number.isSafeInteger(qty) || qty < 1 ? 'Enter a whole quantity of at least 1.'
+    : qty > available ? `Only ${available} available.` : '';
+}
 function renderCart() {
   const box = $('#cart'); if (!box) return;
   const d = S.draft;
   $('#cart-count').textContent = d.items.length ? `${d.items.reduce((s, i) => s + num(i.qty), 0)} pcs` : '';
   if (!d.items.length) { box.innerHTML = '<div class="p-6 text-center text-sm text-slate-500">Pick items above. Each item leaves the list once it is in the order.</div>'; return; }
   box.innerHTML = `<div class="divide-y divide-slate-100">${d.items.map((it, i) => {
-    const p = productBySku(it.sku), max = p ? p.stock : 0, warn = !p ? 'No longer available' : max < num(it.qty) ? `Only ${max} left` : '';
+    const p = productBySku(it.sku), max = p && p.status === 'Active' ? p.stock : 0;
     return `<div class="px-4 py-3" data-row="${i}">
       <div class="flex items-center gap-3">
         ${thumb(p && p.imageUrl, 'h-10 w-10')}
         <div class="min-w-0 flex-1">
           <div class="truncate text-sm font-semibold">${h(p ? p.name : it.sku)}</div>
-          <div class="truncate text-xs text-slate-500">${h(p ? (variantName(p) || 'No variation') : '')} ${warn ? `<span class="font-semibold text-rose-600">· ${h(warn)}</span>` : `· ${max} in stock`}</div>
+          <div class="text-xs text-slate-500">${h(p ? (variantName(p) || 'No variation') : it.sku)} · <span aria-live="polite" data-stock-left="${i}">${orderStockPreview(max, it.qty)}</span></div>
         </div>
         <button class="btn btn-ghost btn-sm text-rose-600" data-rm="${i}" aria-label="Remove ${h(p ? p.name : it.sku)}">✕</button>
       </div>
@@ -884,10 +940,10 @@ function renderCart() {
       </div>
     </div>`; }).join('')}</div>`;
   $$('[data-qty]', box).forEach(inp => inp.oninput = () => {
-    const i = +inp.dataset.qty, p = productBySku(d.items[i].sku), q = Math.max(1, Math.floor(num(inp.value) || 1));
-    d.items[i].qty = p ? Math.min(q, Math.max(1, p.stock)) : q;
-    if (p && q > p.stock) { inp.value = d.items[i].qty; toast(`Only ${p.stock} in stock.`, 'warn'); }
-    $(`[data-line="${i}"]`, box).textContent = money(d.items[i].qty * num(d.items[i].unitPrice));
+    const i = +inp.dataset.qty, item = d.items[i];
+    item.qty = inp.value;
+    $(`[data-stock-left="${i}"]`, box).innerHTML = orderStockPreview(num(inp.max), item.qty);
+    $(`[data-line="${i}"]`, box).textContent = money(num(item.qty) * num(item.unitPrice));
     saveDraft(); renderTotals(); $('#cart-count').textContent = `${d.items.reduce((s, x) => s + num(x.qty), 0)} pcs`;
   });
   $$('[data-price]', box).forEach(inp => inp.oninput = () => {
@@ -915,6 +971,11 @@ function saveOrder(btn, print, modal) {
   const d = S.draft, t = draftTotals(d);
   if (!d.miner.name.trim()) { $('#m-name').focus(); return toast("Enter the miner's name.", 'error'); }
   if (!d.items.length) return toast('Add at least one item.', 'error');
+  for (const [i, item] of d.items.entries()) {
+    const product = productBySku(item.sku);
+    const issue = orderQuantityIssue(item, product && product.status === 'Active' ? product.stock : 0);
+    if (issue) { $(`[data-qty="${i}"]`, modal.body).focus(); return toast(`${product ? product.name : item.sku}: ${issue}`, 'error'); }
+  }
   if (d.payType === 'partial' && !(num(d.payAmount) > 0)) { $('#o-amt').focus(); return toast('Enter the down payment amount.', 'error'); }
   if (d.payType === 'partial' && num(d.payAmount) >= t.total) return toast('That covers the whole total. Choose "Full payment" instead.', 'warn');
   if (d.payType !== 'unpaid' && !d.payMethod) { $('#o-meth').focus(); return toast('Choose the payment method.', 'error'); }
@@ -991,7 +1052,7 @@ function overdueAge(o) {
 }
 /** The alert at the top of New order: overdue orders across all dates. */
 function loadOverdueAlert() {
-  Api.authed('getOverdueSummary').then(r => {
+  return Api.authed('getOverdueSummary').then(r => {
     const box = $('#o-alert'); if (!box) return;
     if (!r || !r.days || !r.count) { box.innerHTML = ''; return; }
     box.innerHTML = `<div class="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
@@ -1002,7 +1063,7 @@ function loadOverdueAlert() {
 }
 /** Opens Orders on a tile (overdue, shipping…) for a date range ('' = all dates). */
 function openOrdersTile(tile, from, to) {
-  S.ordersFilter = { from: from || '', to: to || '', status: '', q: '', tile };
+  S.ordersFilter = { from: from || '', to: to || '', q: '', tile };
   go('orders');
 }
 
@@ -1155,13 +1216,22 @@ const ORDER_TILES = [
   ['Partial', 'Partially paid', o => o.orderStatus !== 'Cancelled' && o.paymentStatus === 'Partial', 'balance', 'text-amber-700', 'ring-amber-400'],
   ['Paid', 'Fully paid', o => o.orderStatus !== 'Cancelled' && o.paymentStatus === 'Paid', 'total', 'text-emerald-700', 'ring-emerald-400'],
   ['overdue', 'Overdue', o => overdueAge(o) > 0, 'balance', 'text-rose-700', 'ring-rose-500'],
-  ['shipping', 'Shipping fees', o => o.orderStatus !== 'Cancelled' && num(o.shippingFee) > 0, 'shippingFee', 'text-sky-700', 'ring-sky-400'],
   ['Cancelled', 'Cancelled', o => o.orderStatus === 'Cancelled', 'total', 'text-slate-500', 'ring-slate-400']
 ];
+function filterOrders(orders, { from, to, q }) {
+  const search = q.trim().toLowerCase();
+  return orders.filter(order => {
+    if (from || to) {
+      const date = /^\d{4}-\d{2}-\d{2}/.exec(String(order.orderDate || '').trim());
+      if (!date || (from && date[0] < from) || (to && date[0] > to)) return false;
+    }
+    return !search || [order.invoiceNo, order.minerName, order.phone, order.email, order.orderId].join(' ').toLowerCase().includes(search);
+  });
+}
 /** The part of an order's shipping fee already paid (payments cover the items first, shipping last). */
 const shippingPaid = o => { const ship = Math.max(0, num(o.shippingFee)); return Math.max(0, Math.min(num(o.amountPaid) - (num(o.total) - ship), ship)); };
 function viewOrders(v) {
-  const f = S.ordersFilter || (S.ordersFilter = { from: addDays(todayStr(), -29), to: todayStr(), status: '', q: '', tile: 'all' });
+  const f = S.ordersFilter || (S.ordersFilter = { from: '', to: '', q: '', tile: 'all' });
   v.innerHTML = `
   <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
     <h1 class="text-2xl font-bold tracking-tight">Orders</h1>
@@ -1174,33 +1244,40 @@ function viewOrders(v) {
       <div><label class="label" for="of-from">From</label><input id="of-from" type="date" class="input" value="${h(f.from)}"></div>
       <div><label class="label" for="of-to">To</label><input id="of-to" type="date" class="input" value="${h(f.to)}"></div>
       <div><label class="label" for="of-q">Search</label><input id="of-q" class="input" type="search" value="${h(f.q)}" placeholder="Miner, invoice, phone"></div>
-      <div class="col-span-2 flex gap-2 md:col-span-1"><button class="btn btn-primary flex-1" data-busy="Loading…">Show orders</button><button type="button" class="btn btn-secondary" id="of-all" title="Every order, any date">All dates</button></div>
+      <div class="col-span-2 flex gap-2 md:col-span-1"><button type="button" class="btn btn-primary flex-1" data-busy="Loading…">Show orders</button><button type="button" class="btn btn-secondary" id="of-all" title="Every order, any date">All dates</button></div>
     </form>
   </div>
-  <div id="o-tiles" class="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7"></div>
+  <div id="o-tiles" class="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6"></div>
+  <div id="o-breakdown"></div>
   <div class="card overflow-hidden"><div id="o-list"><div class="p-8 text-center text-sm text-slate-500">Loading…</div></div></div>`;
-  $('#of', v).onsubmit = e => {
-    e.preventDefault();
-    Object.assign(f, { from: $('#of-from').value, to: $('#of-to').value, status: '', q: $('#of-q').value.trim() });
-    busy($('#of button[data-busy]'), loadOrders());
+  const from = $('#of-from', v), to = $('#of-to', v), search = $('#of-q', v), allDates = $('#of-all', v);
+  const filterDates = () => {
+    Object.assign(f, { from: from.value, to: to.value });
+    allDates.setAttribute('aria-pressed', String(!f.from && !f.to));
+    renderOrderList();
   };
-  $('#of-all', v).onclick = e => { Object.assign(f, { from: '', to: '' }); $('#of-from').value = ''; $('#of-to').value = ''; busy(e.currentTarget, loadOrders()); };
+  allDates.setAttribute('aria-pressed', String(!f.from && !f.to));
+  from.oninput = to.oninput = filterDates;
+  allDates.onclick = () => { from.value = to.value = ''; filterDates(); };
+  search.oninput = () => { f.q = search.value.trim(); renderOrderList(); };
+  $('#of', v).onsubmit = e => { e.preventDefault(); };
+  $('#of button[data-busy]', v).onclick = e => busy(e.currentTarget, Promise.all([loadOrders(), loadOverdueAlert()]));
   $('#o-tiles', v).onclick = e => { const t = e.target.closest('[data-tile]'); if (t) { f.tile = t.dataset.tile; renderOrderList(); } };
   $('#new-order', v).onclick = openNewOrder;
-  renderLowStockAlert(); loadOrders(); loadOverdueAlert();
+  renderOrderList(); loadOrders(); loadOverdueAlert();
 }
 function loadOrders() {
-  const f = S.ordersFilter;
-  return Api.authed('listOrders', Object.assign({}, f, { status: '' })).then(rows => { S.orders = rows; renderOrderList(); })
-    .catch(e => { showErr(e); const b = $('#o-list'); if (b) b.innerHTML = `<div class="p-8 text-center text-sm text-rose-600">${h(e.message)}</div>`; });
+  const token = Session.token;
+  return Api.authed('listOrders').then(rows => { if (token === Session.token) { S.orders = rows; renderOrderList(); } })
+    .catch(e => { showErr(e); const b = $('#o-list'); if (b && !S.orders) b.innerHTML = `<div class="p-8 text-center text-sm text-rose-600">${h(e.message)}</div>`; });
 }
-function renderOrderTiles() {
+function renderOrderTiles(all) {
   const box = $('#o-tiles'); if (!box) return;
-  const all = S.orders || [], f = S.ordersFilter;
+  const f = S.ordersFilter;
   box.innerHTML = ORDER_TILES.filter(t => t[0] !== 'overdue' || overdueLimit() > 0).map(([k, label, test, amt, tone, ring]) => {
     const list = all.filter(test), sum = list.reduce((s, o) => s + num(o[amt]), 0), on = f.tile === k;
     if (k === 'overdue') label = `Overdue · ${overdueLimit()}+ days`;
-    const sub = amt === 'balance' ? `${money(sum)} to collect` : k === 'shipping' ? `${money(sum)} charged` : money(sum);
+    const sub = amt === 'balance' ? `${money(sum)} to collect` : money(sum);
     return `<button data-tile="${k}" class="card p-3 text-left transition hover:shadow ${on ? 'ring-2 ' + ring : ''}" aria-pressed="${on}">
       <div class="text-xs font-semibold uppercase tracking-wide text-slate-500">${label}</div>
       <div class="mt-0.5 text-2xl font-bold ${tone}">${list.length}</div>
@@ -1210,12 +1287,17 @@ function renderOrderTiles() {
 function renderOrderList() {
   const box = $('#o-list'); if (!box) return;
   renderLowStockAlert();
-  renderOrderTiles();
-  let tile = ORDER_TILES.find(t => t[0] === (S.ordersFilter.tile || 'all')) || ORDER_TILES[0];
-  if (tile[0] === 'overdue' && !overdueLimit()) tile = ORDER_TILES[0];
-  const rows = (S.orders || []).filter(tile[2]);
-  const what = tile[0] === 'overdue' ? `overdue (more than ${plural(overdueLimit(), 'day')} unpaid)` : tile[0] === 'shipping' ? 'with a shipping fee' : tile[1].toLowerCase();
-  if (!rows.length) { box.innerHTML = `<div class="p-8 text-center text-sm text-slate-500">${(S.orders || []).length ? `No orders ${what} in this period.` : 'No orders in this period.'}</div>`; return; }
+  if (!S.orders) return;
+  const f = S.ordersFilter, filtered = filterOrders(S.orders, f);
+  renderOrderTiles(filtered);
+  const breakdown = $('#o-breakdown'), shipping = f.tile === 'shipping';
+  breakdown.innerHTML = shipping ? '<div class="mb-3 flex items-center justify-between gap-3"><h2 class="font-semibold">Shipping breakdown</h2><button type="button" class="btn btn-secondary btn-sm" data-exit-breakdown>Back to orders</button></div>' : '';
+  const exit = $('[data-exit-breakdown]', breakdown);
+  if (exit) exit.onclick = () => { f.tile = 'all'; renderOrderList(); };
+  const tile = ORDER_TILES.find(t => t[0] === f.tile && (t[0] !== 'overdue' || overdueLimit())) || ORDER_TILES[0];
+  const rows = filtered.filter(shipping ? o => o.orderStatus !== 'Cancelled' && num(o.shippingFee) > 0 : tile[2]);
+  const what = shipping ? 'orders with a shipping fee' : tile[0] === 'all' ? 'orders' : `${tile[1].toLowerCase()} orders`;
+  if (!rows.length) { box.innerHTML = `<div class="p-8 text-center text-sm text-slate-500">No ${what} match these filters.</div>`; return; }
   box.onclick = e => {
     const receipt = e.target.closest('[data-order-receipt]');
     if (receipt) return previewReceipt(receipt.dataset.orderReceipt);
@@ -1231,7 +1313,7 @@ function renderOrderList() {
     const order = (S.orders || []).find(o => o.orderId === select.dataset.fulfillment);
     if (order) changeFulfillment(order, select.value, select);
   };
-  if (tile[0] === 'shipping') return renderShippingList(box, rows);
+  if (shipping) return renderShippingList(box, rows);
   const active = rows.filter(o => o.orderStatus !== 'Cancelled'), base = tile[0] === 'Cancelled' ? rows : active;
   const sum = k => base.reduce((s, o) => s + num(o[k]), 0);
   box.innerHTML = `<div class="overflow-x-auto"><table class="min-w-full divide-y divide-slate-100">
@@ -1464,16 +1546,22 @@ function orderEditor(parent, b) {
   const drawItems = () => {
     const box = $('#oe-items', body);
     box.innerHTML = ed.items.length ? `<div class="divide-y divide-slate-100 rounded-lg border border-slate-200">${ed.items.map((i, k) => {
-      const max = maxFor(i.sku), warn = num(i.qty) > max ? `only ${max} available` : '';
+      const max = maxFor(i.sku);
       return `<div class="flex flex-wrap items-center gap-2 px-3 py-2">
-        <div class="min-w-0 flex-1"><div class="truncate text-sm font-medium">${h(i.name)}</div><div class="truncate text-xs text-slate-500">${h(i.variation || 'No variation')} · ${h(i.sku)}${warn ? ` · <span class="font-semibold text-rose-600">${warn}</span>` : ` · up to ${max}`}</div></div>
+        <div class="min-w-0 flex-1"><div class="truncate text-sm font-medium">${h(i.name)}</div><div class="text-xs text-slate-500">${h(i.variation || 'No variation')} · ${h(i.sku)} · <span aria-live="polite" data-stock-left="${k}">${orderStockPreview(max, i.qty)}</span></div></div>
         <input class="input w-16 px-2 text-center" type="number" min="1" max="${max}" step="1" value="${h(i.qty)}" data-iq="${k}" aria-label="Quantity">
         <span class="text-xs text-slate-400">×</span>
         <input class="input w-24 px-2 text-right" type="number" min="0" step="0.01" value="${h(i.unitPrice)}" data-ip="${k}" aria-label="Unit price">
         <span class="w-24 text-right text-sm font-semibold" data-il="${k}">${money(num(i.qty) * num(i.unitPrice))}</span>
         <button type="button" class="btn btn-ghost btn-sm text-rose-600" data-ir="${k}" aria-label="Remove ${h(i.name)}">✕</button></div>`; }).join('')}</div>`
       : '<p class="rounded-lg border border-dashed border-slate-200 p-4 text-center text-sm text-slate-500">No items. Add at least one, or cancel the order instead.</p>';
-    $$('[data-iq]', box).forEach(x => x.oninput = () => { const i = ed.items[+x.dataset.iq]; i.qty = Math.max(1, Math.floor(num(x.value) || 1)); $(`[data-il="${x.dataset.iq}"]`, box).textContent = money(i.qty * num(i.unitPrice)); drawTotals(); });
+    $$('[data-iq]', box).forEach(x => x.oninput = () => {
+      const k = x.dataset.iq, item = ed.items[+k];
+      item.qty = x.value;
+      $(`[data-stock-left="${k}"]`, box).innerHTML = orderStockPreview(maxFor(item.sku), item.qty);
+      $(`[data-il="${k}"]`, box).textContent = money(num(item.qty) * num(item.unitPrice));
+      drawTotals();
+    });
     $$('[data-ip]', box).forEach(x => x.oninput = () => { const i = ed.items[+x.dataset.ip]; i.unitPrice = x.value; $(`[data-il="${x.dataset.ip}"]`, box).textContent = money(num(i.qty) * num(x.value)); drawTotals(); });
     $$('[data-ir]', box).forEach(x => x.onclick = () => { ed.items.splice(+x.dataset.ir, 1); drawItems(); drawResults(); drawTotals(); });
   };
@@ -1482,8 +1570,9 @@ function orderEditor(parent, b) {
     if (!q) { box.innerHTML = ''; return; }
     const hits = S.products.filter(p => p.status === 'Active' && maxFor(p.sku) > 0 && !inOrder.has(p.sku) && [p.name, p.variation, p.sku].join(' ').toLowerCase().includes(q)).slice(0, 8);
     box.innerHTML = hits.length ? hits.map(p => `<button type="button" data-add="${h(p.sku)}" class="flex w-full items-center gap-2 rounded-lg border border-slate-200 bg-white p-2 text-left text-sm hover:border-brand-500">
+        ${thumb(p.imageUrl, 'h-9 w-9')}
         <span class="min-w-0 flex-1 truncate"><b>${h(p.name)}</b> <span class="text-slate-500">${h(p.variation || '')} · ${h(p.sku)}</span></span>
-        <span class="text-xs text-slate-500">${money(p.price)} · ${p.stock} left</span></button>`).join('')
+        <span class="text-xs text-slate-500">${money(p.price)} · ${maxFor(p.sku)} available</span></button>`).join('')
       : '<p class="p-2 text-xs text-slate-500">No available item matches.</p>';
     $$('[data-add]', box).forEach(x => x.onclick = () => {
       const p = productBySku(x.dataset.add); if (!p) return;
@@ -1508,8 +1597,10 @@ function orderEditor(parent, b) {
     const t = calc();
     if (!String(ed.miner.name || '').trim()) { $('#oe-name', body).focus(); return toast("Enter the miner's name.", 'error'); }
     if (!ed.items.length) return toast('Add at least one item, or cancel the order instead.', 'error');
-    const over = ed.items.find(i => num(i.qty) > maxFor(i.sku));
-    if (over) return toast(`${over.name}: only ${maxFor(over.sku)} available.`, 'error');
+    for (const [i, item] of ed.items.entries()) {
+      const issue = orderQuantityIssue(item, maxFor(item.sku));
+      if (issue) { $(`[data-iq="${i}"]`, body).focus(); return toast(`${item.name}: ${issue}`, 'error'); }
+    }
     if (ed.pay === 'partial' && !(t.paid > 0 && t.paid < t.total)) return toast('For a partial payment, enter an amount above 0 and below the total.', 'error');
     if (t.paid > t.total + 0.004) return toast(`The amount paid (${money(t.paid)}) is more than the new total. Choose "Full payment" or lower the amount.`, 'error');
     if (t.delta > 0 && !ed.method) { $('#oe-meth', body).focus(); return toast('Choose how the extra money was paid.', 'error'); }
@@ -1697,24 +1788,33 @@ function archiveProduct(g) {
 }
 function stockEditor(g) {
   const m = openModal({ title: `Adjust stock for ${g.name}`, size: 'md',
-    body: `<p class="mb-3 text-sm text-slate-500">Enter how many pieces to add. Use a negative number and enter a reason to remove pieces.</p>
+    body: `<fieldset class="mb-3">
+      <legend class="label">Adjustment type</legend>
+      <div class="grid grid-cols-2 gap-2">${[['add', 'Add Stock'], ['remove', 'Remove Stock']].map(([mode, label]) => `<label class="cursor-pointer">
+        <input type="radio" name="stock-adjustment" value="${mode}" class="peer sr-only" ${mode === 'add' ? 'checked' : ''}>
+        <span class="block rounded-lg border border-slate-200 px-3 py-2 text-center text-sm font-semibold text-slate-600 peer-checked:border-brand-500 peer-checked:bg-brand-50 peer-checked:text-brand-800 peer-focus-visible:ring-2 peer-focus-visible:ring-brand-500">${label}</span>
+      </label>`).join('')}</div></fieldset>
+      <div class="mb-3 hidden" data-adjust-reason>${stockReasonField('adjust-reason', 'Reason for removing stock (required)')}</div>
       <div class="divide-y divide-slate-100 rounded-lg border border-slate-200">${g.variants.map(x => `
         <div class="flex items-center gap-3 px-3 py-2" data-sku="${h(x.sku)}">
           <div class="min-w-0 flex-1"><div class="truncate text-sm font-medium">${h(x.variation || 'No variation')}</div><div class="text-xs text-slate-500">${h(x.sku)} · <span data-now>${x.stock}</span> in stock</div></div>
-          <input class="input w-24 text-center" type="number" data-stock-delta step="1" placeholder="+0" aria-label="Change for ${h(x.variation || x.sku)}">
+          <input class="input w-20 text-center" type="number" inputmode="numeric" data-stock-qty min="1" step="1" placeholder="Qty" aria-label="Quantity for ${h(x.variation || x.sku)}">
           <button class="btn btn-secondary btn-sm" data-apply data-busy="" data-w>Apply</button>
-        </div>`).join('')}</div><div class="mt-3 hidden" data-adjust-reason>${stockReasonField('adjust-reason')}</div>`,
+        </div>`).join('')}</div>`,
     footer: '<button class="btn btn-primary" data-close>Done</button>' });
   $('[data-close]', m.el).onclick = () => m.close();
-  const reason = $('#adjust-reason', m.body), inputs = $$('[data-stock-delta]', m.body);
-  const showReason = () => $('[data-adjust-reason]', m.body).classList.toggle('hidden', !inputs.some(input => Number(input.value) < 0));
-  inputs.forEach(input => input.oninput = showReason);
+  const reason = $('#adjust-reason', m.body), remove = $('[name="stock-adjustment"][value="remove"]', m.body);
+  $$('[name="stock-adjustment"]', m.body).forEach(radio => radio.onchange = () => {
+    $('[data-adjust-reason]', m.body).classList.toggle('hidden', !remove.checked);
+    reason.required = remove.checked;
+  });
   $$('[data-apply]', m.el).forEach(b => b.onclick = () => {
-    const row = b.closest('[data-sku]'), inp = $('[data-stock-delta]', row), d = Number(inp.value), note = reason.value.trim();
-    if (!Number.isSafeInteger(d) || !d) return toast('Enter a non-zero whole number to add or remove.', 'error');
-    if (d < 0 && !note) { showReason(); reason.focus(); return toast('Enter a reason for removing stock.', 'error'); }
-    busy(b, Api.authed('adjustStock', row.dataset.sku, d, d < 0 ? note : '').then(r => {
-      S.products = r.products; $('[data-now]', row).textContent = r.product.stock; inp.value = ''; showReason();
+    const row = b.closest('[data-sku]'), input = $('[data-stock-qty]', row), quantity = Number(input.value);
+    const note = remove.checked ? reason.value.trim() : '';
+    if (!Number.isSafeInteger(quantity) || quantity < 1) { input.focus(); return toast('Enter a positive whole quantity.', 'error'); }
+    if (remove.checked && !note) { reason.focus(); return toast('Enter a reason for removing stock.', 'error'); }
+    busy(b, Api.authed('adjustStock', row.dataset.sku, remove.checked ? -quantity : quantity, note).then(r => {
+      S.products = r.products; $('[data-now]', row).textContent = r.product.stock; input.value = '';
       toast(`${r.product.variation || r.product.name}: ${r.product.stock} in stock`); renderInvGrid();
     }).catch(showErr));
   });
@@ -1771,7 +1871,7 @@ function productEditor(g) {
     footer: `<button class="btn btn-secondary" data-close>Cancel</button><button class="btn btn-primary" data-save data-busy="Saving…" data-w>${isNew ? 'Add product' : 'Save changes'}</button>` });
   const body = m.body;
 
-  const drawImg = () => { $('#pe-img', body).innerHTML = ed.imageUrl ? `<img src="${h(ed.imageUrl)}" referrerpolicy="no-referrer" class="h-full w-full object-cover" alt="">` : '<span class="text-sm text-slate-400">No photo</span>'; };
+  const drawImg = () => { $('#pe-img', body).innerHTML = thumb(ed.imageUrl, 'h-full w-full', false); };
   const drawMode = () => {
     $$('[data-mode]', body).forEach(b => b.classList.toggle('active', b.dataset.mode === ed.mode));
     $('#pe-simple', body).classList.toggle('hidden', ed.mode !== 'simple');
