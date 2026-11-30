@@ -224,7 +224,7 @@ const Api = (() => {
         if (--pending === 0) setTimeout(() => { if (pending === 0) showLoading(false); }, 0);
       });
   }
-  const WRITES = new Set(['saveProduct', 'deleteProduct', 'uploadProductImage', 'adjustStock', 'createOrder', 'addPayment', 'extendPayment', 'modifyPayment', 'cancelOrder',
+  const WRITES = new Set(['saveProduct', 'deleteProduct', 'uploadProductImage', 'adjustStock', 'createOrder', 'addPayment', 'extendPayment', 'modifyPayment', 'refundOverpayment', 'cancelOrder',
     'saveExpense', 'deleteFinanceEntry', 'saveStoreSettings', 'saveStoreLogo', 'editOrder', 'deleteOrder', 'updateFulfillment']);
   function authed(fn, ...args) {
     if (WRITES.has(fn) && S.sub && S.sub.locked) { openRenewal(); return Promise.reject(err('Your subscription has ended, so your store is read-only. Renew your plan to make changes.', 'SUBSCRIPTION_EXPIRED')); }
@@ -462,10 +462,22 @@ function thumb(url, size = 'h-12 w-12', lazy = true, parentUrl = '') {
       onerror="if(this.dataset.parentPhoto){const src=this.dataset.parentPhoto;this.dataset.parentPhoto='';this.src=src}else{this.onerror=null;this.src=this.dataset.fallback}"` : ''}>`;
 }
 const variantThumb = (product, size) => thumb(product?.variantImageUrl, size, true, product?.imageUrl);
+const paymentLabel = status => status === 'Paid' || status === 'Full Payment' ? 'Exact Amount' : status === 'Partial' ? 'Partially paid' : status || 'Unpaid';
+const overpaymentPending = o => o.pendingOverpayment ?? Math.max(0, round2(num(o.amountPaid) - num(o.total) - num(o.overpaymentRefunded)));
+function previewPayment(total, amountPaid, overpaymentRefunded = 0) {
+  const net = round2(amountPaid - overpaymentRefunded);
+  const pendingOverpayment = Math.max(0, round2(net - total));
+  return { amountPaid, overpaymentRefunded, pendingOverpayment, overpaymentAmount: Math.max(0, round2(amountPaid - total)),
+    balance: Math.max(0, round2(total - net)),
+    paymentStatus: pendingOverpayment ? 'Overpaid' : net === total ? overpaymentRefunded ? 'Refunded' : 'Paid' : net > 0 ? 'Partial' : 'Unpaid' };
+}
 function payBadge(o) {
-  if (o.orderStatus === 'Cancelled') return '<span class="badge bg-slate-100 text-slate-600">Cancelled</span>';
-  const t = { Paid: 'bg-emerald-100 text-emerald-800', Partial: 'bg-amber-100 text-amber-800', Unpaid: 'bg-rose-100 text-rose-700' }[o.paymentStatus] || 'bg-slate-100 text-slate-600';
-  return `<span class="badge ${t}">${h(o.paymentStatus || 'Unpaid')}</span>`;
+  const status = overpaymentPending(o) > 0 ? 'Overpaid' : o.paymentStatus;
+  const cancelled = o.orderStatus === 'Cancelled' ? '<span class="badge bg-slate-100 text-slate-600">Cancelled</span>' : '';
+  if (cancelled && !['Overpaid', 'Refunded'].includes(status)) return cancelled;
+  const t = { Paid: 'bg-emerald-100 text-emerald-800', Partial: 'bg-amber-100 text-amber-800', Unpaid: 'bg-rose-100 text-rose-700',
+    Overpaid: 'bg-amber-100 text-amber-900', Refunded: 'bg-sky-100 text-sky-800' }[status] || 'bg-slate-100 text-slate-600';
+  return `${cancelled} <span class="badge ${t}">${h(paymentLabel(status))}</span>`;
 }
 const variantName = p => p.variation ? p.variation : '';
 /** The MyBizz IMS app icon (same drawing as brand/mybizz-icon.svg). */
@@ -910,8 +922,8 @@ function draftTotals(d) {
   const subtotal = round2(d.items.reduce((s, it) => s + round2(num(it.unitPrice) * num(it.qty)), 0));
   const discount = Math.min(Math.max(0, num(d.discount)), subtotal + Math.max(0, num(d.shippingFee)));
   const total = round2(subtotal - discount + Math.max(0, num(d.shippingFee)));
-  const paid = d.payType === 'full' ? total : d.payType === 'partial' ? Math.min(Math.max(0, num(d.payAmount)), total) : 0;
-  return { subtotal, discount, total, paid: round2(paid), balance: round2(total - paid) };
+  const paid = d.payType === 'full' ? total : d.payType === 'partial' ? Math.max(0, round2(num(d.payAmount))) : 0;
+  return { subtotal, discount, total, ...previewPayment(total, paid) };
 }
 
 function openNewOrder() {
@@ -973,7 +985,7 @@ function viewOrder(v, modal, resetBaseline) {
           <div>
             <span class="label">Payment status</span>
             <div class="flex rounded-lg bg-slate-100 p-1" id="pay-seg">
-              <button class="seg" data-pay="unpaid">Unpaid</button><button class="seg" data-pay="partial">Down payment</button><button class="seg" data-pay="full">Full payment</button>
+              <button class="seg" data-pay="unpaid">Unpaid</button><button class="seg" data-pay="partial">Down payment</button><button class="seg" data-pay="full">Exact Amount</button>
             </div>
           </div>
           <div class="grid grid-cols-2 gap-3" id="pay-fields">
@@ -1171,14 +1183,15 @@ function renderTotals() {
     ${t.discount ? `<div class="flex justify-between py-0.5"><span class="text-slate-500">Discount</span><span>−${money(t.discount)}</span></div>` : ''}
     ${num(S.draft.shippingFee) ? `<div class="flex justify-between py-0.5"><span class="text-slate-500">Shipping</span><span>${money(S.draft.shippingFee)}</span></div>` : ''}
     <div class="mt-1 flex justify-between border-t border-slate-200 pt-2 text-base font-bold"><span>Total</span><span>${money(t.total)}</span></div>
-    <div class="flex justify-between py-0.5"><span class="text-slate-500">Paid now</span><span>${money(t.paid)}</span></div>
-    <div class="flex justify-between py-0.5 font-semibold ${t.balance > 0 ? 'text-rose-700' : 'text-emerald-700'}"><span>Balance due</span><span>${money(t.balance)}</span></div>`;
+    <div class="flex justify-between py-0.5"><span class="text-slate-500">Paid now</span><span>${money(t.amountPaid)}</span></div>
+    <div class="flex justify-between py-0.5 font-semibold ${t.balance > 0 ? 'text-rose-700' : 'text-emerald-700'}"><span>Balance due</span><span>${money(t.balance)}</span></div>
+    ${t.pendingOverpayment ? `<div class="flex justify-between gap-2 py-0.5 font-semibold text-amber-800"><span>Overpaid · refund due</span><span>${money(t.pendingOverpayment)}</span></div>` : ''}`;
   renderDraftPreview();
 }
 /** After saving: output 'print' opens the print window, 'png' downloads the invoice as a picture, '' only saves (stock is taken either way). */
 function saveOrder(btn, output, modal) {
   if (S.savingOrder) return;
-  const d = S.draft, t = draftTotals(d);
+  const d = S.draft;
   if (!d.miner.name.trim()) { $('#m-name').focus(); return toast("Enter the miner's name.", 'error'); }
   if (!d.items.length) return toast('Add at least one item.', 'error');
   for (const [i, item] of d.items.entries()) {
@@ -1187,7 +1200,6 @@ function saveOrder(btn, output, modal) {
     if (issue) { $(`[data-qty="${i}"]`, modal.body).focus(); return toast(`${product ? product.name : item.sku}: ${issue}`, 'error'); }
   }
   if (d.payType === 'partial' && !(num(d.payAmount) > 0)) { $('#o-amt').focus(); return toast('Enter the down payment amount.', 'error'); }
-  if (d.payType === 'partial' && num(d.payAmount) >= t.total) return toast('That covers the whole total. Choose "Full payment" instead.', 'warn');
   if (d.payType !== 'unpaid' && !d.payMethod) { $('#o-meth').focus(); return toast('Choose the payment method.', 'error'); }
   const payload = {
     miner: d.miner, orderDate: d.orderDate, notes: d.notes, invoiceRemarks: d.invoiceRemarks, discount: num(d.discount), shippingFee: num(d.shippingFee),
@@ -1204,7 +1216,7 @@ function saveOrder(btn, output, modal) {
     if (S.view === 'orders') { renderOrderList(); loadOrders(); loadOverdueAlert(); }
     if (output === 'print') { toast(`Order ${res.order.invoiceNo} saved`); printSavedInvoice(res, fmt).catch(showErr); }
     else if (output === 'png') {
-      toast(`Order ${res.order.invoiceNo} saved. Downloading the invoice…`);
+      toast(`Order ${res.order.invoiceNo} saved. Preparing the invoice…`);
       downloadInvoicePng(res, fmt).catch(e => toast(`Order ${res.order.invoiceNo} is saved, but the picture could not be made (${e.message}). Download it from Orders → the order → Print invoice.`, 'error'));
     }
     else toast(`Order ${res.order.invoiceNo} saved. Print it any time from Orders.`);
@@ -1244,10 +1256,9 @@ function draftBundle() {
   const d = S.draft, t = draftTotals(d);
   const items = d.items.map(it => { const p = productBySku(it.sku); return { productName: p ? p.name : it.sku, variation: p ? p.variation : '', sku: it.sku,
     qty: num(it.qty), unitPrice: num(it.unitPrice), lineTotal: round2(num(it.qty) * num(it.unitPrice)) }; });
-  const status = t.total > 0 && t.paid >= t.total - 0.004 ? 'Paid' : t.paid > 0 ? 'Partial' : 'Unpaid';
   return { order: { invoiceNo: 'NEW (not saved)', orderId: 'not saved yet', orderDate: d.orderDate || businessNow(), minerName: d.miner.name || 'Miner name',
-    phone: d.miner.phone, email: d.miner.email, address: d.miner.address, subtotal: t.subtotal, discount: t.discount, shippingFee: Math.max(0, num(d.shippingFee)),
-    total: t.total, amountPaid: t.paid, balance: t.balance, paymentStatus: status, paymentMethod: d.payType !== 'unpaid' ? d.payMethod : '', orderStatus: 'Active', fulfillmentStatus: 'Order Placed', invoiceRemarks: d.invoiceRemarks, remarksSet: 'Yes' },
+    phone: d.miner.phone, email: d.miner.email, address: d.miner.address, ...t, shippingFee: Math.max(0, num(d.shippingFee)),
+    paymentMethod: d.payType !== 'unpaid' ? d.payMethod : '', orderStatus: 'Active', fulfillmentStatus: 'Order Placed', invoiceRemarks: d.invoiceRemarks, remarksSet: 'Yes' },
     items, payments: [] };
 }
 let previewTimer = 0;
@@ -1330,12 +1341,19 @@ function invoiceHTML(b, fmt) {
   const remarks = invoiceRemarksOf(o);
   const tracking = o.courier && o.trackingNumber && ['In-Transit', 'Delivered'].includes(o.fulfillmentStatus)
     ? `<div class="inv-tracking">Courier: ${h(o.courier)}<br>Tracking number: ${h(o.trackingNumber)}</div>` : '';
-  const status = o.orderStatus === 'Cancelled' ? 'CANCELLED' : (o.paymentStatus || 'Unpaid').toUpperCase();
+  const status = o.orderStatus === 'Cancelled' ? 'CANCELLED' : paymentLabel(o.paymentStatus).toUpperCase();
   const cls = o.orderStatus === 'Cancelled' ? 'cancelled' : (o.paymentStatus || 'unpaid').toLowerCase();
   const payments = (b.payments || []).filter(isActivePayment);
   const lastPay = payments.slice(-1)[0];
   const method = o.paymentMethod || (o.amountPaid > 0 && lastPay && lastPay.method) || '';
   const due = o.paymentDueDate && o.balance > 0 && o.orderStatus !== 'Cancelled' ? `<div class="inv-remarks">Payment due ${fmtDate(o.paymentDueDate)}</div>` : '';
+  const overpayment = o.overpaymentAmount ?? Math.max(0, round2(num(o.amountPaid) - num(o.total)));
+  const pending = overpaymentPending(o);
+  const refundRows = [
+    ['Overpayment', overpayment],
+    ['Overpayment refunded', num(o.overpaymentRefunded)],
+    ['Refund pending', pending]
+  ].filter(([, amount]) => amount > 0).map(([label, amount]) => `<tr><td>${label}</td><td class="r">${money(amount)}</td></tr>`).join('');
   if (fmt === 'thermal') {
     return `<div class="inv inv-thermal">
       ${invoiceLogoHTML()}
@@ -1356,7 +1374,8 @@ function invoiceHTML(b, fmt) {
         ${o.discount ? `<tr><td>Discount</td><td class="r">-${money(o.discount)}</td></tr>` : ''}
         ${o.shippingFee ? `<tr><td>Shipping</td><td class="r">${money(o.shippingFee)}</td></tr>` : ''}
         <tr class="big"><td>TOTAL</td><td class="r">${money(o.total)}</td></tr>
-        <tr><td>Paid${method ? ' (' + h(method) + ')' : ''}</td><td class="r">${money(o.amountPaid)}</td></tr>
+        <tr><td>Received${method ? ' (' + h(method) + ')' : ''}</td><td class="r">${money(o.amountPaid)}</td></tr>
+        ${refundRows}
         <tr class="big"><td>BALANCE</td><td class="r">${money(o.balance)}</td></tr>
       </table>
       <div class="stamp">${h(status)}</div>
@@ -1397,11 +1416,12 @@ function invoiceHTML(b, fmt) {
       ${o.discount ? `<tr><td class="mut">Discount</td><td class="r">-${money(o.discount)}</td></tr>` : ''}
       ${o.shippingFee ? `<tr><td class="mut">Shipping fee</td><td class="r">${money(o.shippingFee)}</td></tr>` : ''}
       <tr class="big"><td>Total</td><td class="r">${money(o.total)}</td></tr>
-      <tr><td class="mut">Amount paid</td><td class="r">${money(o.amountPaid)}</td></tr>
+      <tr><td class="mut">Amount received</td><td class="r">${money(o.amountPaid)}</td></tr>
+      ${refundRows}
       <tr><td class="b">Balance due</td><td class="r b">${money(o.balance)}</td></tr>
     </table>
     ${payments.length ? `<div style="margin-top:16px"><div class="b" style="font-size:11px;text-transform:uppercase;letter-spacing:1px;color:#0f9aa8">Payments received</div>
-      ${payments.map(p => `<div class="mut">${fmtDate(p.date)} · ${h(p.category)} · ${h(p.method)} · ${money(p.amount)}</div>`).join('')}</div>` : ''}
+      ${payments.map(p => `<div class="mut">${fmtDate(p.date)} · ${h(paymentLabel(p.category))} · ${h(p.method)} · ${money(p.amount)}</div>`).join('')}</div>` : ''}
     ${due}
     ${tracking}
     ${remarks ? `<div class="inv-remarks mut">${h(remarks)}</div>` : ''}
@@ -1433,26 +1453,152 @@ async function downloadInvoicePng(bundle, fmt) {
   capture.setAttribute('aria-hidden', 'true');
   capture.innerHTML = invoiceHTML(bundle, fmt);
   document.body.appendChild(capture);
+  let canvas;
   try {
     const art = capture.firstElementChild;
     const ready = [document.fonts?.ready, ...$$('img[src]', art).map(img => img.decode())];
     await Promise.race([Promise.allSettled(ready), new Promise(resolve => setTimeout(resolve, 2500))]);
     const width = Math.ceil(art.scrollWidth), height = Math.ceil(art.scrollHeight);
     const scale = Math.min(3, 8192 / Math.max(width, height), Math.sqrt(12000000 / (width * height)));
-    const canvas = await window.html2canvas(art, { backgroundColor: '#ffffff', useCORS: true, logging: false, imageTimeout: 4000, width, height, scale });
-    const name = String(bundle.order.invoiceNo || 'invoice').replace(/[^a-z0-9_-]+/gi, '-') || 'invoice';
-    await saveCanvasPng(canvas, name + '.png');
+    canvas = await window.html2canvas(art, { backgroundColor: '#ffffff', useCORS: true, logging: false, imageTimeout: 4000, width, height, scale });
   } finally { capture.remove(); }
+  const name = String(bundle.order.invoiceNo || 'invoice').replace(/[^a-z0-9_-]+/gi, '-') || 'invoice';
+  return saveCanvasPng(canvas, name + '.png');
 }
-async function saveCanvasPng(canvas, name) {
-  const png = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
-  if (!png) throw new Error('The PNG export could not be created.');
+
+const localImageFolders = new Map();
+const directoryPickerAvailable = () => window.isSecureContext && window.top === window && typeof window.showDirectoryPicker === 'function';
+function imageFolderStorage(key, mode, value) {
+  return new Promise((resolve, reject) => {
+    const opening = indexedDB.open('mybizz-image-saves', 1);
+    opening.onupgradeneeded = () => opening.result.createObjectStore('locations');
+    opening.onerror = () => reject(opening.error);
+    opening.onblocked = () => reject(new Error('Image folder preferences are unavailable.'));
+    opening.onsuccess = () => {
+      const db = opening.result;
+      db.onversionchange = () => db.close();
+      try {
+        const transaction = db.transaction('locations', mode), store = transaction.objectStore('locations');
+        transaction.onabort = () => { db.close(); reject(transaction.error); };
+        const request = mode === 'readonly' ? store.get(key) : value ? store.put(value, key) : store.delete(key);
+        transaction.oncomplete = () => { db.close(); resolve(request.result); };
+      } catch (error) { db.close(); reject(error); }
+    };
+  });
+}
+async function imageFolderPreference(key) {
+  if (localImageFolders.has(key)) return localImageFolders.get(key);
+  return (await imageFolderStorage(key, 'readonly').catch(() => null)) || null;
+}
+async function rememberImageFolder(key, preference) {
+  try {
+    await imageFolderStorage(key, 'readwrite', preference);
+    localImageFolders.delete(key);
+    return true;
+  } catch {
+    localImageFolders.set(key, preference);
+    return false;
+  }
+}
+const pickImageFolder = () => window.showDirectoryPicker({ id: 'mybizz-images', mode: 'readwrite' });
+async function saveImageInFolder(folder, name, image) {
+  async function write() {
+    for (let suffix = 1; ; suffix++) {
+      const filename = suffix === 1 ? name : name.slice(0, -4) + ' (' + suffix + ').png';
+      try { await folder.getFileHandle(filename); continue; }
+      catch (error) {
+        if (error.name === 'TypeMismatchError') continue;
+        if (error.name !== 'NotFoundError') throw error;
+      }
+      const handle = await folder.getFileHandle(filename, { create: true });
+      const writable = await handle.createWritable();
+      try { await writable.write(image); await writable.close(); }
+      catch (error) { await writable.abort().catch(() => {}); throw error; }
+      return filename;
+    }
+  }
+  return navigator.locks ? navigator.locks.request('mybizz-image-save', write) : write();
+}
+function downloadBrowserImage(png, name) {
   const link = document.createElement('a'), url = URL.createObjectURL(png);
   link.href = url;
   link.download = name;
   document.body.appendChild(link);
   try { link.click(); }
   finally { link.remove(); setTimeout(() => URL.revokeObjectURL(url), 10000); }
+}
+function chooseImageSave(png, name, key, preference, warning) {
+  const supported = directoryPickerAvailable(), folder = supported ? preference?.handle : null;
+  const share = typeof navigator.share === 'function' && typeof navigator.canShare === 'function'
+    ? { files: [new File([png], name, { type: 'image/png' })] } : null;
+  return new Promise(resolve => {
+    let saved = false, working = false;
+    const m = openModal({ title: 'Save PNG image', size: 'sm',
+      body: `<div class="space-y-2 text-sm"><p class="break-all font-semibold">${h(name)}</p>
+        <p>${supported ? 'Choose a folder for future invoice and chart images, or use your browser’s Downloads.' : 'Folder selection is unavailable in this browser. Use the browser download or the system share menu to save your image.'}</p>
+        ${folder ? `<p>Preferred folder: <strong>${h(folder.name)}</strong></p>` : ''}
+        ${supported ? '<label class="flex items-center gap-2"><input type="checkbox" data-remember> Remember Downloads on this browser</label>' : ''}
+        <p class="text-xs text-slate-600">On a phone, you can also open the downloaded PNG and use the share menu to save it to Photos.</p>
+        <p data-message class="text-sm font-medium text-amber-900" role="status">${h(warning || '')}</p></div>`,
+      footer: `${folder ? '<button class="btn btn-secondary" data-allow-folder>Allow folder and save</button>' : ''}
+        ${supported ? `<button class="btn btn-primary" data-choose-folder>${folder ? 'Choose another folder' : 'Choose folder'}</button>` : ''}
+        ${share && navigator.canShare(share) ? '<button class="btn btn-secondary" data-share-image>Share / Save to Photos</button>' : ''}
+        <button class="btn btn-secondary" data-browser-save>Download PNG</button>`,
+      beforeClose: () => !working, onClose: () => resolve(saved) });
+    const finish = () => { saved = true; m.close(); };
+    const run = task => async event => {
+      if (working) return;
+      working = true;
+      const button = event.currentTarget;
+      button.disabled = true;
+      try { await task(); }
+      catch (error) {
+        if (error.name !== 'AbortError') $('[data-message]', m.body).textContent = 'Could not save here. Try another folder or Download PNG.';
+      } finally { working = false; button.disabled = false; }
+    };
+    const allow = $('[data-allow-folder]', m.el), choose = $('[data-choose-folder]', m.el), shareButton = $('[data-share-image]', m.el);
+    if (allow) allow.onclick = run(async () => {
+      if (await folder.requestPermission({ mode: 'readwrite' }) !== 'granted') throw new Error('Folder access denied.');
+      const filename = await saveImageInFolder(folder, name, png);
+      toast(`Saved ${filename} to ${folder.name}`); finish();
+    });
+    if (choose) choose.onclick = run(async () => {
+      const selected = await pickImageFolder();
+      const filename = await saveImageInFolder(selected, name, png);
+      const stored = await rememberImageFolder(key, { mode: 'folder', handle: selected });
+      toast(stored ? `Saved ${filename} to ${selected.name}` : 'Image saved. The folder preference is available for this page session only.');
+      finish();
+    });
+    if (shareButton) shareButton.onclick = run(async () => { await navigator.share(share); finish(); });
+    $('[data-browser-save]', m.el).onclick = run(async () => {
+      downloadBrowserImage(png, name);
+      if ($('[data-remember]', m.body)?.checked && !await rememberImageFolder(key, { mode: 'downloads' })) {
+        toast('Downloads preference is available for this page session only.', 'warn');
+      }
+      finish();
+    });
+  });
+}
+async function saveCanvasPng(canvas, name) {
+  const key = Session.user?.userId;
+  const png = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+  if (!png) throw new Error('The PNG export could not be created.');
+  if (!key || key !== Session.user?.userId) return false;
+  const supported = directoryPickerAvailable(), preference = supported ? await imageFolderPreference(key) : null;
+  if (key !== Session.user?.userId) return false;
+  if (preference?.mode === 'downloads') { downloadBrowserImage(png, name); return true; }
+  const folder = preference?.handle;
+  let warning = '';
+  if (folder) {
+    try {
+      if (await folder.queryPermission({ mode: 'readwrite' }) === 'granted') {
+        const filename = await saveImageInFolder(folder, name, png);
+        toast(`Saved ${filename} to ${folder.name}`);
+        return true;
+      }
+    } catch { warning = 'The preferred folder could not be opened. Choose a new folder or Download PNG.'; }
+  }
+  return chooseImageSave(png, name, key, preference, warning);
 }
 async function printSavedInvoice(bundle, fmt) {
   await Promise.race([loadInvoiceLogo(), new Promise(resolve => setTimeout(resolve, 1500))]);
@@ -1479,7 +1625,9 @@ const ORDER_TILES = [
   ['all', 'All active', o => o.orderStatus !== 'Cancelled', 'total', 'teal'],
   ['Unpaid', 'Unpaid', o => o.orderStatus !== 'Cancelled' && o.paymentStatus === 'Unpaid', 'balance', 'rose'],
   ['Partial', 'Partially paid', o => o.orderStatus !== 'Cancelled' && o.paymentStatus === 'Partial', 'balance', 'amber'],
-  ['Paid', 'Fully paid', o => o.orderStatus !== 'Cancelled' && o.paymentStatus === 'Paid', 'total', 'green'],
+  ['Paid', 'Exact Amount', o => o.orderStatus !== 'Cancelled' && o.paymentStatus === 'Paid' && !overpaymentPending(o), 'total', 'green'],
+  ['waitingRefund', 'Waiting for Refund', o => overpaymentPending(o) > 0, 'pendingOverpayment', 'amber'],
+  ['Refunded', 'Refunded', o => o.paymentStatus === 'Refunded' && !overpaymentPending(o), 'overpaymentRefunded', 'blue'],
   ['overdue', 'Overdue', o => overdueAge(o) > 0, 'balance', 'rose'],
   ['Cancelled', 'Cancelled', o => o.orderStatus === 'Cancelled', 'total', 'neutral']
 ];
@@ -1512,7 +1660,7 @@ function viewOrders(v) {
       <div class="col-span-2 flex gap-2 md:col-span-1"><button type="button" class="btn btn-primary flex-1" data-busy="Loading…">Show orders</button><button type="button" class="btn btn-secondary" id="of-all" title="Every order, any date">All dates</button></div>
     </form>
   </div>
-  <div id="o-tiles" class="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6"></div>
+  <div id="o-tiles" class="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4"></div>
   <div id="o-breakdown"></div>
   <div class="card overflow-hidden"><div id="o-list"><div class="p-8 text-center text-sm text-slate-500">Loading…</div></div></div>`;
   const from = $('#of-from', v), to = $('#of-to', v), search = $('#of-q', v), allDates = $('#of-all', v);
@@ -1540,8 +1688,8 @@ function renderOrderTiles(all) {
   const box = $('#o-tiles'); if (!box) return;
   const f = S.ordersFilter;
   box.innerHTML = ORDER_TILES.filter(t => t[0] !== 'overdue' || overdueLimit() > 0).map(([k, label, test, amt, tone]) => {
-    const list = all.filter(test), sum = list.reduce((s, o) => s + num(o[amt]), 0), on = f.tile === k;
-    const sub = amt === 'balance' ? `${money(sum)} to collect` : money(sum);
+    const list = all.filter(test), sum = list.reduce((s, o) => s + (k === 'waitingRefund' ? overpaymentPending(o) : num(o[amt])), 0), on = f.tile === k;
+    const sub = amt === 'balance' ? `${money(sum)} to collect` : k === 'waitingRefund' ? `${money(sum)} to refund` : money(sum);
     return `<button data-tile="${k}" data-tone="${tone}" class="card tile p-3 text-left transition" aria-pressed="${on}">
       <div class="text-xs font-semibold uppercase tracking-wide text-slate-600">${label}</div>
       <div class="tile-value mt-0.5 text-2xl font-bold">${list.length}</div>
@@ -1561,7 +1709,7 @@ function renderOrderList() {
   if (exit) exit.onclick = () => { f.tile = 'all'; renderOrderList(); };
   const tile = ORDER_TILES.find(t => t[0] === f.tile && (t[0] !== 'overdue' || overdueLimit())) || ORDER_TILES[0];
   const rows = filtered.filter(shipping ? o => o.orderStatus !== 'Cancelled' && num(o.shippingFee) > 0 : tile[2]);
-  const what = shipping ? 'orders with a shipping fee' : tile[0] === 'all' ? 'orders' : `${tile[1].toLowerCase()} orders`;
+  const what = shipping ? 'orders with a shipping fee' : tile[0] === 'all' ? 'orders' : tile[0] === 'waitingRefund' ? 'orders waiting for a refund' : `${tile[1].toLowerCase()} orders`;
   if (!rows.length) { box.innerHTML = `<div class="p-8 text-center text-sm text-slate-500">No ${what} match these filters.</div>`; return; }
   box.onclick = e => {
     const receipt = e.target.closest('[data-order-receipt]');
@@ -1579,8 +1727,7 @@ function renderOrderList() {
     if (order) changeFulfillment(order, select.value, select);
   };
   if (shipping) return renderShippingList(box, rows);
-  const active = rows.filter(o => o.orderStatus !== 'Cancelled'), base = tile[0] === 'Cancelled' ? rows : active;
-  const sum = k => base.reduce((s, o) => s + num(o[k]), 0);
+  const sum = k => rows.reduce((s, o) => s + num(o[k]), 0);
   box.innerHTML = mobileOrderCards(rows) + `<div class="hidden overflow-x-auto sm:block"><table class="min-w-full divide-y divide-slate-100">
     <thead class="bg-slate-50"><tr><th class="th">Invoice</th><th class="th">Date</th><th class="th">Miner</th><th class="th text-right">Pcs</th><th class="th text-right">Total</th><th class="th text-right">Paid</th><th class="th text-right">Balance</th><th class="th">Payment</th><th class="th">Status</th></tr></thead>
     <tbody class="divide-y divide-slate-100">${rows.map(o => { const late = overdueAge(o); return `<tr class="cursor-pointer ${late ? 'bg-rose-50 hover:bg-rose-100/70' : 'hover:bg-brand-50/40'} ${o.orderStatus === 'Cancelled' ? 'opacity-60' : ''}" data-open="${h(o.orderId)}">
@@ -1589,8 +1736,9 @@ function renderOrderList() {
       <td class="td text-right">${o.itemCount}</td><td class="td text-right">${money(o.total)}</td><td class="td text-right">${money(o.amountPaid)}</td>
       <td class="td text-right font-semibold ${o.balance > 0 && o.orderStatus !== 'Cancelled' ? 'text-rose-700' : ''}">${money(o.balance)}</td>
       <td class="td whitespace-nowrap">${payBadge(o)}${late ? ` <span class="badge bg-rose-600 text-white" title="${plural(late, 'day')} past the due date">Overdue · ${late} d</span>` : ''}
+        ${overpaymentPending(o) ? `<div class="mt-1 text-xs font-semibold text-amber-800">${money(overpaymentPending(o))} to refund</div>` : ''}
         ${o.receiptUrl ? `<button type="button" class="mt-1 block text-xs font-semibold text-brand-700 hover:underline" data-order-receipt="${h(o.orderId)}" aria-label="Preview receipt for ${h(o.invoiceNo)}">Preview Receipt</button>` : ''}</td><td class="td">${fulfillmentControl(o)}</td></tr>`; }).join('')}</tbody>
-    <tfoot class="bg-slate-50 text-sm font-semibold"><tr><td class="td" colspan="4">${tile[0] === 'Cancelled' ? plural(rows.length, 'cancelled order') : plural(active.length, tile[0] === 'all' ? 'active order' : tile[1].toLowerCase() + ' order')}</td>
+    <tfoot class="bg-slate-50 text-sm font-semibold"><tr><td class="td" colspan="4">${plural(rows.length, 'order')}${tile[0] === 'waitingRefund' ? ` · ${money(rows.reduce((s, o) => s + overpaymentPending(o), 0))} to refund` : ''}</td>
       <td class="td text-right">${money(sum('total'))}</td><td class="td text-right">${money(sum('amountPaid'))}</td><td class="td text-right">${money(sum('balance'))}</td><td colspan="2"></td></tr></tfoot>
   </table></div>`;
 }
@@ -1604,6 +1752,7 @@ function mobileOrderCards(rows, shipping = false) {
           <div class="text-xs text-slate-500">${fmtOrderDate(o)}</div></div>
         <div class="flex flex-wrap gap-1">${payBadge(o)}${late ? '<span class="badge bg-rose-600 text-white">Overdue</span>' : ''}</div>
       </div>
+      ${overpaymentPending(o) ? `<p class="text-xs font-semibold text-amber-800">${money(overpaymentPending(o))} to refund</p>` : ''}
       <div class="break-words text-sm font-medium">${h(o.minerName)}</div>
       ${o.paymentDueDate && o.balance > 0 && o.orderStatus !== 'Cancelled' ? `<div class="text-xs text-slate-600">Due ${fmtDate(o.paymentDueDate)}</div>` : ''}
       <dl class="grid grid-cols-3 gap-2 text-sm">${shipping ? cell('Shipping fee', o.shippingFee) + cell('Collected', paid) + cell('Shipping due', num(o.shippingFee) - paid)
@@ -1677,7 +1826,8 @@ function openOrder(orderId) {
   Api.authed('getOrder', orderId).then(b => drawOrder(m, b)).catch(e => { m.close(); showErr(e); });
 }
 function drawOrder(m, b) {
-  const o = b.order, methods = list(S.settings.paymentMethods || 'Cash, GCash, Bank Transfer, COD, Other'), open = o.orderStatus !== 'Cancelled' && o.balance > 0;
+  const o = b.order, methods = list(S.settings.paymentMethods || 'Cash, GCash, Bank Transfer, COD, Other');
+  const active = o.orderStatus !== 'Cancelled', open = active && o.balance > 0, pending = overpaymentPending(o);
   $('.m-title', m.el).textContent = `Order ${o.invoiceNo}`;
   m.body.innerHTML = `
     <div class="mb-4 flex flex-wrap items-center gap-2">${payBadge(o)}<span class="break-all text-sm text-slate-500">${fmtOrderDate(o)} · ${h(o.orderId)}</span>
@@ -1693,10 +1843,13 @@ function drawOrder(m, b) {
         ${o.discount ? `<div class="flex justify-between"><span class="text-slate-500">Discount</span><span>−${money(o.discount)}</span></div>` : ''}
         ${o.shippingFee ? `<div class="flex justify-between"><span class="text-slate-500">Shipping</span><span>${money(o.shippingFee)}</span></div>` : ''}
         <div class="flex justify-between font-bold"><span>Total</span><span>${money(o.total)}</span></div>
-        <div class="flex justify-between"><span class="text-slate-500">Paid</span><span>${money(o.amountPaid)}</span></div>
+        <div class="flex justify-between"><span class="text-slate-500">Amount received</span><span>${money(o.amountPaid)}</span></div>
+        ${o.overpaymentRefunded ? `<div class="flex justify-between gap-2"><span>Overpayment refunded</span><span>${money(o.overpaymentRefunded)}</span></div>` : ''}
         <div class="flex justify-between font-semibold ${o.balance > 0 ? 'text-rose-700' : 'text-emerald-700'}"><span>Balance</span><span>${money(o.balance)}</span></div>
       </div>
     </div>
+    ${pending ? `<div class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+      <span class="font-semibold">${money(pending)} waiting for refund</span><button type="button" class="btn btn-secondary btn-sm" data-mark-refunded data-w>Mark as Refunded</button></div>` : ''}
     <div class="mt-4 overflow-x-auto rounded-lg border border-slate-200"><table class="min-w-full divide-y divide-slate-100 text-sm">
       <thead class="bg-slate-50"><tr><th class="th">Item</th><th class="th text-right">Qty</th><th class="th text-right">Price</th><th class="th text-right">Amount</th></tr></thead>
       <tbody class="divide-y divide-slate-100">${b.items.map(i => `<tr><td class="td"><div class="font-medium">${h(i.productName)}</div><div class="text-xs text-slate-500">${h(i.variation || 'No variation')} · ${h(i.sku)}</div></td>
@@ -1706,7 +1859,7 @@ function drawOrder(m, b) {
       ${open ? `<div class="flex flex-wrap items-center gap-2">${orderDueDate(o) ? `<span class="text-sm ${overdueAge(o) ? 'font-semibold text-rose-700' : 'text-slate-600'}">Due ${fmtDate(orderDueDate(o))}</span>` : ''}
         <button type="button" class="btn btn-secondary btn-sm" data-extend-payment data-w>Extend payment</button></div>` : ''}</div>
       ${b.payments.length ? `<div class="divide-y divide-slate-100 rounded-lg border border-slate-200">${b.payments.map((p, index) => `<div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
-        <span class="min-w-0 flex-1 basis-36"><span class="font-medium">${h(p.category)}</span> <span class="text-slate-500">· ${fmtDate(p.date)} · ${h(p.method)}</span>${p.paymentState === 'Voided' ? ' <span class="badge bg-slate-100 text-slate-700">Voided</span>' : ''}</span>
+        <span class="min-w-0 flex-1 basis-36"><span class="font-medium">${h(paymentLabel(p.category))}</span> <span class="text-slate-500">· ${fmtDate(p.date)} · ${h(p.method)}</span>${p.paymentState === 'Voided' ? ' <span class="badge bg-slate-100 text-slate-700">Voided</span>' : ''}</span>
         <span class="font-semibold ${p.paymentState === 'Voided' ? 'text-slate-500 line-through' : p.type === 'Expense' || p.amount < 0 ? 'text-rose-700' : 'text-emerald-700'}">${p.type === 'Expense' ? '−' : ''}${money(p.amount)}</span>
         ${isActivePayment(p) && o.orderStatus !== 'Cancelled' ? `<div class="flex flex-wrap gap-1">${p.amount > 0 ? `<button type="button" class="btn btn-ghost btn-sm" data-edit-payment="${index}" data-w>Edit payment</button>` : ''}
           <button type="button" class="btn btn-danger btn-sm" data-void-payment="${index}" data-w>${p.amount < 0 ? 'Void adjustment' : 'Void payment'}</button></div>` : ''}</div>`).join('')}</div>`
@@ -1718,14 +1871,15 @@ function drawOrder(m, b) {
       ${o.courier && o.trackingNumber ? `<span>${h(o.courier)} · ${h(o.trackingNumber)}</span>` : ''}
       ${fulfillmentOf(o) !== 'Order Placed' ? '<button class="btn btn-secondary btn-sm" data-track data-w>Edit tracking</button>' : ''}
     </div>`}
-    ${open ? `<form id="pay-f" class="mt-4 rounded-lg border border-brand-200 bg-brand-50/50 p-3">
-      <div class="mb-2 text-sm font-semibold text-brand-800">Record a payment</div>
+    ${active ? `<form id="pay-f" class="mt-4 rounded-lg border border-brand-200 bg-brand-50/50 p-3">
+      <div class="mb-2 flex flex-wrap items-center justify-between gap-2"><span class="text-sm font-semibold text-brand-800">Record a payment</span>
+        ${open ? '<button type="button" class="btn btn-secondary btn-sm" data-exact-payment>Exact Amount</button>' : ''}</div>
       <div class="grid grid-cols-2 gap-3 md:grid-cols-4 md:items-end">
-        <div><label class="label" for="p-amt">Amount paid</label><input id="p-amt" class="input" type="number" step="0.01" min="0.01" max="${o.balance}" value="" placeholder="Balance ${h(money(o.balance))}" required autocomplete="off"></div>
+        <div><label class="label" for="p-amt">Amount paid</label><input id="p-amt" class="input" type="number" step="0.01" min="0.01" value="" placeholder="Balance ${h(money(o.balance))}" required autocomplete="off"></div>
         <div><label class="label" for="p-meth">Payment method</label><select id="p-meth" class="input" required><option value="" selected>Select Payment Method</option>${methods.map(x => `<option>${h(x)}</option>`).join('')}</select></div>
         <div><label class="label" for="p-date">Date</label><input id="p-date" class="input" type="date" value="${businessToday()}"></div>
         <button class="btn btn-primary" data-busy="Saving…" data-w>Add payment</button>
-      </div></form>` : ''}`;
+      </div><p id="p-refund-hint" class="mt-2 text-sm font-medium text-amber-800 empty:hidden" aria-live="polite"></p></form>` : ''}`;
   m.setFooter(`<button class="btn btn-danger" data-delete data-w>Delete Order</button>${o.orderStatus !== 'Cancelled' ? '<button class="btn btn-danger mr-auto" data-cancel data-w>Cancel order</button><button class="btn btn-secondary" data-edit data-w>Edit order</button>' : ''}
     <button class="btn btn-secondary" data-close>Close</button><button class="btn btn-primary" data-inv>Print invoice</button>`);
   $('[data-close]', m.el).onclick = () => m.close();
@@ -1736,20 +1890,26 @@ function drawOrder(m, b) {
   if (eb) eb.onclick = () => busy(eb, Api.authed('listProducts').then(p => { S.products = p; orderEditor(m, b); }).catch(showErr));
   const extend = $('[data-extend-payment]', m.el);
   if (extend) extend.onclick = () => paymentExtensionEditor(m, o);
+  const refund = $('[data-mark-refunded]', m.el);
+  if (refund) refund.onclick = () => refundOverpaymentEditor(m, o, methods);
   $$('[data-edit-payment]', m.el).forEach(button => button.onclick = () => paymentEditor(m, o, b.payments[+button.dataset.editPayment]));
   $$('[data-void-payment]', m.el).forEach(button => button.onclick = () => voidPayment(m, o, b.payments[+button.dataset.voidPayment], button));
   const pf = $('#pay-f', m.el);
-  if (pf) pf.onsubmit = e => {
-    e.preventDefault();
-    const amtInput = $('#p-amt', m.el), methInput = $('#p-meth', m.el);
-    const amt = num(amtInput.value), meth = methInput.value;
-    if (!(amt > 0)) { amtInput.focus(); return toast('Enter the amount paid.', 'error'); }
-    if (amt > o.balance + 0.004) { amtInput.focus(); return toast(`That is more than the balance of ${money(o.balance)}.`, 'error'); }
-    if (!meth) { methInput.focus(); return toast('Select the payment method.', 'error'); }
-    busy($('button', pf), Api.authed('addPayment', o.orderId, { amount: amt, method: meth, date: $('#p-date', m.el).value }).then(nb => {
-      toast(`Payment of ${money(amt)} recorded`); refreshPaymentDetails(m, nb);
-    }).catch(showErr));
-  };
+  if (pf) {
+    const amtInput = $('#p-amt', pf), methInput = $('#p-meth', pf), exact = $('[data-exact-payment]', pf);
+    amtInput.oninput = () => {
+      const extra = round2(num(amtInput.value) - num(o.balance));
+      $('#p-refund-hint', pf).textContent = extra > 0 ? `${money(extra)} of this payment will be due for refund.` : '';
+    };
+    if (exact) exact.onclick = () => { amtInput.value = o.balance; amtInput.oninput(); methInput.focus(); };
+    pf.onsubmit = e => {
+      e.preventDefault();
+      const amt = round2(num(amtInput.value));
+      busy($('button[data-busy]', pf), Api.authed('addPayment', o.orderId, { amount: amt, method: methInput.value, date: $('#p-date', pf).value }).then(nb => {
+        toast(`Payment of ${money(amt)} recorded`); refreshPaymentDetails(m, nb);
+      }).catch(showErr));
+    };
+  }
   $('[data-delete]', m.el).onclick = () => deleteOrderFlow(m, b);
   const track = $('[data-track]', m.el);
   if (track) track.onclick = () => changeFulfillment(o, fulfillmentOf(o), null, order => drawOrder(m, { ...b, order }));
@@ -1762,6 +1922,25 @@ function refreshPaymentDetails(modal, bundle) {
   refreshOrderRow(bundle.order);
   if (S.view === 'orders') loadOverdueAlert();
   if (S.view === 'finance') loadFinance();
+}
+function refundOverpaymentEditor(parent, order, methods) {
+  const pending = overpaymentPending(order);
+  const options = Array.from(new Set([...methods, order.paymentMethod].filter(Boolean)));
+  const modal = openModal({ title: 'Mark as Refunded', size: 'sm',
+    body: `<form id="overpayment-refund-form" class="space-y-3">
+      <p class="text-sm">Record this refund after you return <strong>${money(pending)}</strong> to ${h(order.minerName)}. Cash on hand will decrease by this amount.</p>
+      <div><label class="label" for="refund-method">Refund method</label><select class="input" id="refund-method" required><option value="">Choose…</option>${options.map(method => `<option>${h(method)}</option>`).join('')}</select></div>
+      <div><label class="label" for="refund-date">Refund date</label><input class="input" type="date" id="refund-date" value="${businessToday()}" max="${businessToday()}" required></div>
+    </form>`, footer: '<button type="button" class="btn btn-secondary" data-close>Cancel</button><button type="submit" class="btn btn-primary" form="overpayment-refund-form" data-save data-w>Record refund</button>' });
+  $('[data-close]', modal.el).onclick = () => modal.close();
+  $('#overpayment-refund-form', modal.body).onsubmit = e => {
+    e.preventDefault();
+    const input = { method: $('#refund-method', modal.body).value, date: $('#refund-date', modal.body).value,
+      expectedPending: pending, expectedRefunded: num(order.overpaymentRefunded) };
+    busy($('[data-save]', modal.el), Api.authed('refundOverpayment', order.orderId, input).then(bundle => {
+      modal.close(); refreshPaymentDetails(parent, bundle); toast(`Refund of ${money(pending)} recorded`);
+    }).catch(showErr));
+  };
 }
 function paymentExtensionEditor(parent, order) {
   const current = orderDueDate(order), today = businessToday(), base = current > today ? current : today;
@@ -1793,7 +1972,7 @@ function paymentEditor(parent, order, payment) {
   const methods = Array.from(new Set([...list(S.settings.paymentMethods || 'Cash, GCash, Bank Transfer, COD, Other'), payment.method].filter(Boolean)));
   const m = openModal({ title: 'Edit payment', size: 'sm',
     body: `<form id="payment-edit-form" class="space-y-3">
-      <div><label class="label" for="payment-edit-amount">Amount received</label><input class="input" id="payment-edit-amount" type="number" min="0.01" max="${round2(order.balance + payment.amount)}" step="0.01" value="${payment.amount}" required></div>
+      <div><label class="label" for="payment-edit-amount">Amount received</label><input class="input" id="payment-edit-amount" type="number" min="0.01" step="0.01" value="${payment.amount}" required></div>
       <div><label class="label" for="payment-edit-date">Payment date</label><input class="input" id="payment-edit-date" type="date" value="${h(String(payment.date || '').slice(0, 10))}" required></div>
       <div><label class="label" for="payment-edit-method">Method</label><select class="input" id="payment-edit-method" required><option value="">Choose…</option>${methods.map(method => `<option ${method === payment.method ? 'selected' : ''}>${h(method)}</option>`).join('')}</select></div>
     </form>`, footer: '<button type="button" class="btn btn-secondary" data-close>Cancel</button><button class="btn btn-primary" form="payment-edit-form" data-save data-w>Save payment</button>' });
@@ -1817,6 +1996,7 @@ async function voidPayment(modal, order, payment, button) {
 /** Edits an existing order. The server reconciles stock (removed pieces go back, added pieces are deducted) and writes any change in the amount paid to Finances. */
 function orderEditor(parent, b) {
   const o = b.order, methods = list(S.settings.paymentMethods || 'Cash, GCash, Bank Transfer, COD, Other');
+  const refunded = num(o.overpaymentRefunded);
   const origQty = {}; b.items.forEach(i => { origQty[i.sku] = (origQty[i.sku] || 0) + num(i.qty); });
   let savingEdit = false;
   const ed = {
@@ -1828,8 +2008,8 @@ function orderEditor(parent, b) {
   const calc = () => {
     const subtotal = round2(ed.items.reduce((s, i) => s + round2(num(i.qty) * num(i.unitPrice)), 0));
     const ship = Math.max(0, num(ed.shippingFee)), discount = Math.min(Math.max(0, num(ed.discount)), subtotal + ship), total = round2(subtotal - discount + ship);
-    const paid = round2(ed.pay === 'keep' ? o.amountPaid : ed.pay === 'unpaid' ? 0 : ed.pay === 'full' ? total : Math.max(0, num(ed.amountPaid)));
-    return { subtotal, discount, ship, total, paid, balance: round2(total - paid), delta: round2(paid - o.amountPaid) };
+    const paid = round2(ed.pay === 'keep' ? o.amountPaid : ed.pay === 'unpaid' ? 0 : ed.pay === 'full' ? total + refunded : Math.max(0, num(ed.amountPaid)));
+    return { subtotal, discount, ship, total, ...previewPayment(total, paid, refunded), delta: round2(paid - o.amountPaid) };
   };
   const mi = (k, label, type = 'text', ph = '') => `<div><label class="label" for="oe-${k}">${label}</label><input id="oe-${k}" data-mi="${k}" type="${type}" class="input" value="${h(ed.miner[k])}" placeholder="${h(ph)}"></div>`;
   const initial = JSON.stringify(ed);
@@ -1856,7 +2036,7 @@ function orderEditor(parent, b) {
         </div>
         <div><label class="label" for="oe-remarks">Invoice remarks</label><textarea id="oe-remarks" class="input" maxlength="1000" rows="2">${h(ed.invoiceRemarks)}</textarea></div>
         <div><span class="label">Payment status</span>
-          <div class="flex flex-wrap rounded-lg bg-slate-100 p-1" id="oe-pay">${[['keep', 'Keep ' + money(o.amountPaid)], ['unpaid', 'Unpaid'], ['partial', 'Down payment'], ['full', 'Full payment']].map(([k, l]) => `<button type="button" class="seg" data-pay="${k}">${l}</button>`).join('')}</div></div>
+          <div class="flex flex-wrap rounded-lg bg-slate-100 p-1" id="oe-pay">${[['keep', 'Keep ' + money(o.amountPaid)], ...(refunded ? [] : [['unpaid', 'Unpaid']]), ['partial', 'Down payment'], ['full', 'Exact Amount']].map(([k, l]) => `<button type="button" class="seg" data-pay="${k}">${l}</button>`).join('')}</div></div>
         <div class="grid grid-cols-2 gap-3">
           <div id="oe-amt-w"><label class="label" for="oe-amt">Total paid so far</label><input id="oe-amt" type="number" min="0" step="0.01" class="input" value="${h(ed.amountPaid)}"></div>
           <div id="oe-meth-w"><label class="label" for="oe-meth">Extra money paid with</label><select id="oe-meth" class="input"><option value="">Choose…</option>${methods.map(x => `<option>${h(x)}</option>`).join('')}</select></div>
@@ -1882,17 +2062,19 @@ function orderEditor(parent, b) {
       ${t.discount ? `<div class="flex justify-between"><span class="text-slate-500">Discount</span><span>−${money(t.discount)}</span></div>` : ''}
       ${t.ship ? `<div class="flex justify-between"><span class="text-slate-500">Shipping</span><span>${money(t.ship)}</span></div>` : ''}
       <div class="mt-1 flex justify-between border-t border-slate-200 pt-1 font-bold"><span>New total</span><span>${money(t.total)}</span></div>
-      <div class="flex justify-between"><span class="text-slate-500">Paid</span><span>${money(t.paid)}</span></div>
-      <div class="flex justify-between font-semibold ${t.balance > 0 ? 'text-rose-700' : t.balance < 0 ? 'text-rose-700' : 'text-emerald-700'}"><span>${t.balance < 0 ? 'Paid more than the total' : 'Balance due'}</span><span>${money(t.balance)}</span></div>
+      <div class="flex justify-between"><span class="text-slate-500">Amount received</span><span>${money(t.amountPaid)}</span></div>
+      ${refunded ? `<div class="flex justify-between"><span>Overpayment refunded</span><span>${money(refunded)}</span></div>` : ''}
+      <div class="flex justify-between font-semibold ${t.balance > 0 ? 'text-rose-700' : 'text-emerald-700'}"><span>Balance due</span><span>${money(t.balance)}</span></div>
+      ${t.pendingOverpayment ? `<div class="flex justify-between font-semibold text-amber-800"><span>Overpaid · refund due</span><span>${money(t.pendingOverpayment)}</span></div>` : ''}
       ${t.delta ? `<div class="mt-2 rounded-md ${t.delta > 0 ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-50 text-amber-800'} p-2 text-xs">${t.delta > 0 ? `${money(t.delta)} more received: recorded as a payment.` : `${money(-t.delta)} less than before: recorded as a payment adjustment in Finances.`}</div>` : ''}`;
     drawPreview();
   };
   const drawPreview = () => {
-    const t = calc(), status = t.total > 0 && t.paid >= t.total - 0.004 ? 'Paid' : t.paid > 0 ? 'Partial' : 'Unpaid';
+    const t = calc();
     drawInvoicePreview('oe-prev', {
       order: Object.assign({}, o, { minerName: ed.miner.name || 'Miner name', phone: ed.miner.phone, email: ed.miner.email, address: ed.miner.address,
         orderDate: ed.orderDate || o.orderDate, invoiceRemarks: ed.invoiceRemarks, remarksSet: 'Yes', subtotal: t.subtotal, discount: t.discount, shippingFee: t.ship, total: t.total,
-        amountPaid: t.paid, balance: t.balance, paymentStatus: status, paymentMethod: t.delta > 0 && ed.method ? ed.method : o.paymentMethod }),
+        ...previewPayment(t.total, t.amountPaid, refunded), paymentMethod: t.delta > 0 && ed.method ? ed.method : o.paymentMethod }),
       items: ed.items.map(i => ({ productName: i.name, variation: i.variation, sku: i.sku, qty: num(i.qty), unitPrice: num(i.unitPrice), lineTotal: round2(num(i.qty) * num(i.unitPrice)) })),
       payments: b.payments
     });
@@ -1955,12 +2137,12 @@ function orderEditor(parent, b) {
       const issue = orderQuantityIssue(item, maxFor(item.sku));
       if (issue) { $(`[data-iq="${i}"]`, body).focus(); return toast(`${item.name}: ${issue}`, 'error'); }
     }
-    if (ed.pay === 'partial' && !(t.paid > 0 && t.paid < t.total)) return toast('For a partial payment, enter an amount above 0 and below the total.', 'error');
-    if (t.paid > t.total + 0.004) return toast(`The amount paid (${money(t.paid)}) is more than the new total. Choose "Full payment" or lower the amount.`, 'error');
+    if (ed.pay === 'partial' && !(t.amountPaid > 0)) return toast('Enter a payment amount greater than zero.', 'error');
+    if (t.amountPaid < refunded) return toast(`Total payments must cover the ${money(refunded)} already refunded.`, 'error');
     if (t.delta > 0 && !ed.method) { $('#oe-meth', body).focus(); return toast('Choose how the extra money was paid.', 'error'); }
     const payload = { miner: ed.miner, orderDate: ed.orderDate, notes: ed.notes, invoiceRemarks: ed.invoiceRemarks, discount: num(ed.discount), shippingFee: num(ed.shippingFee),
       items: ed.items.map(i => ({ sku: i.sku, qty: num(i.qty), unitPrice: i.unitPrice === '' ? null : num(i.unitPrice) })),
-      amountPaid: t.paid, expectedAmountPaid: o.amountPaid, method: ed.method };
+      amountPaid: t.amountPaid, expectedAmountPaid: o.amountPaid, expectedOverpaymentRefunded: refunded, method: ed.method };
     savingEdit = true;
     busy(ev.currentTarget, saveWithReceipt($('#oe-receipt', body), canAttachReceipt(), 'editOrder', [o.orderId], payload).then(nb => {
       if (nb.products) S.products = nb.products; S.fin = null; m.close(); drawOrder(parent, nb); refreshOrderRow(nb.order); toast('Order updated');
@@ -2014,10 +2196,11 @@ function cancelOrderFlow(parent, b) {
   const m = openModal({ title: `Cancel ${o.invoiceNo}?`, size: 'sm',
     body: `<p class="mb-3 text-sm text-slate-600">The order stays in your records, marked as cancelled.</p>
       <label class="mb-2 flex items-start gap-2 text-sm"><input type="checkbox" id="c-restock" checked class="mt-0.5 h-4 w-4 accent-brand-500"> Put the items back in stock</label>
-      ${o.amountPaid > 0 ? `<label class="flex items-start gap-2 text-sm"><input type="checkbox" id="c-refund" class="mt-0.5 h-4 w-4 accent-brand-500"> I returned ${money(o.amountPaid)} to the miner (record it as a Refund expense)</label>` : ''}`,
+      ${o.amountPaid > num(o.overpaymentRefunded) ? `<label class="flex items-start gap-2 text-sm"><input type="checkbox" id="c-refund" class="mt-0.5 h-4 w-4 accent-brand-500"> I returned ${money(round2(o.amountPaid - num(o.overpaymentRefunded)))} to the miner (record it as a Refund expense)</label>` : ''}`,
     footer: `<button class="btn btn-secondary" data-no>Keep order</button><button class="btn btn-danger" data-yes data-busy="Cancelling…">Cancel order</button>` });
   $('[data-no]', m.el).onclick = () => m.close();
-  $('[data-yes]', m.el).onclick = e => busy(e.currentTarget, Api.authed('cancelOrder', o.orderId, { restock: $('#c-restock', m.el).checked, refund: !!($('#c-refund', m.el) || {}).checked })
+  $('[data-yes]', m.el).onclick = e => busy(e.currentTarget, Api.authed('cancelOrder', o.orderId, { restock: $('#c-restock', m.el).checked, refund: !!$('#c-refund', m.el)?.checked,
+    expectedReturn: round2(o.amountPaid - num(o.overpaymentRefunded)), expectedRefunded: num(o.overpaymentRefunded) })
     .then(nb => { if (nb.products) S.products = nb.products; S.fin = null; m.close(); drawOrder(parent, nb); refreshOrderRow(nb.order); toast('Order cancelled'); })
     .catch(showErr));
 }
@@ -2590,7 +2773,7 @@ function openFundsPngOptions(summary, rows) {
     const canvas = document.createElement('canvas'), zoom = Number($('#funds-png-size', modal.body).value);
     if (!paintFundsChart(canvas, rows, 840, zoom, dateLabel)) return toast('The chart could not be exported.', 'error');
     const range = summary.from || summary.to ? '-' + (summary.from || 'start') + '-to-' + (summary.to || 'latest') : '';
-    busy(e.currentTarget, saveCanvasPng(canvas, 'funds-received-by-method' + range + '.png').then(() => modal.close()).catch(showErr));
+    busy(e.currentTarget, saveCanvasPng(canvas, 'funds-received-by-method' + range + '.png').then(saved => { if (saved) modal.close(); }).catch(showErr));
   };
 }
 function renderFinance() {
@@ -2606,16 +2789,20 @@ function renderFinance() {
   const entries = f.entries.filter(e => S.finType === 'all' || e.type.toLowerCase() === S.finType);
   box.innerHTML = `
   <div class="grid grid-cols-2 gap-3 md:grid-cols-4">
-    ${statCard('Income received', money(s.cashReceived), 'green', num(s.shippingCollected) ? `Payments, without ${money(s.shippingCollected)} shipping` : 'All payments incl. down payments')}
-    ${statCard('Completed income', money(s.completedIncome), 'green', `${plural(s.paidOrders, 'fully paid order')} · no shipping`)}
+    ${statCard('Income received', money(s.cashReceived), 'green', 'Payments applied to merchandise')}
+    ${statCard('Completed income', money(s.completedIncome), 'green', `${plural(s.paidOrders, 'settled order')} · merchandise only`)}
     ${statCard('Expenses', money(s.expenses), 'rose', 'Packaging, ads, restock…')}
-    ${statCard('Cash on hand', money(s.cashOnHand), s.cashOnHand < 0 ? 'rose' : 'teal', num(s.shippingCollected) ? `Incl. ${money(s.shippingCollected)} shipping collected` : `All time: ${money(s.allTimeCashOnHand)}`)}
+    ${statCard('Cash on hand', money(s.cashOnHand), s.cashOnHand < 0 ? 'rose' : 'teal', `All time · ${money(s.allTimeCashOnHand)}`)}
     ${statCard('Receivables', money(s.receivables), 'amber', num(s.overdueOrders) ? `<button class="font-semibold text-rose-700 hover:underline" data-fgo="overdue">${plural(num(s.overdueOrders), 'order')} overdue (${money(s.overdueBalance)}) ›</button>` : `All time: ${money(s.allTimeReceivables)}`)}
     ${statCard('Gross sales', money(s.grossSales), 'neutral', `${plural(s.orders, 'order')} · ${s.itemsSold} pcs`)}
     <button class="card tile p-4 text-left transition" data-tone="blue" data-fgo="shipping" title="See the shipping fee of every order">
       <div class="text-xs font-semibold uppercase tracking-wide text-slate-600">Shipping fees</div>
       <div class="tile-value mt-1 text-2xl font-bold">${money(s.shippingBilled)}</div>
       <div class="mt-0.5 text-xs text-slate-600">Charged · ${money(s.shippingCollected)} collected · not income ›</div></button>
+    <button class="card tile min-w-0 p-4 text-left transition" data-tone="amber" data-fgo="refunds">
+      <div class="text-xs font-semibold uppercase tracking-wide text-slate-600">Pending Overpayment Refunds</div>
+      <div class="tile-value mt-1 break-words text-2xl font-bold">${money(num(s.pendingOverpaymentRefunds))}</div>
+      <div class="mt-0.5 text-xs text-slate-600">${plural(num(s.pendingOverpaymentRefundCount), 'order')} · All dates ›</div></button>
   </div>
   <div class="mt-3 flex flex-wrap gap-2 text-xs">
     <span class="badge bg-emerald-100 text-emerald-800">${s.paidOrders} paid</span><span class="badge bg-amber-100 text-amber-800">${s.partialOrders} partial</span>
@@ -2639,13 +2826,16 @@ function renderFinance() {
         <td class="td whitespace-nowrap">${fmtDate(e.date)}</td>
         <td class="td">${e.type === 'Income' ? '<span class="badge bg-emerald-100 text-emerald-800">Income</span>' : '<span class="badge bg-rose-100 text-rose-700">Expense</span>'}</td>
         <td class="td">${h(e.category)}</td><td class="td max-w-xs truncate" title="${h(e.description)}">${h(e.description)}</td><td class="td">${h(e.method)}</td>
-        <td class="td text-right font-semibold ${e.type === 'Income' ? 'text-emerald-700' : 'text-rose-700'}">${e.type === 'Income' ? '' : '−'}${money(e.amount)}${num(e.shipping) ? `<div class="text-xs font-normal text-slate-500">incl. ${money(e.shipping)} shipping</div>` : ''}</td>
+        <td class="td text-right font-semibold ${e.type === 'Income' ? 'text-emerald-700' : 'text-rose-700'}">${e.type === 'Income' ? '' : '−'}${money(e.amount)}${num(e.shipping) ? `<div class="text-xs font-normal text-slate-500">incl. ${money(e.shipping)} shipping</div>` : ''}${num(e.overpayment) ? `<div class="text-xs font-normal text-slate-500">${money(e.overpayment)} overpayment</div>` : ''}</td>
         <td class="td whitespace-nowrap text-right">${e.type === 'Expense' && !e.orderId ? `<button class="btn btn-ghost btn-sm" data-fe="${h(e.entryId)}" data-w>Edit</button><button class="btn btn-ghost btn-sm text-rose-600" data-fd="${h(e.entryId)}" data-w>Delete</button>`
           : e.orderId ? `<button class="btn btn-ghost btn-sm" data-fo="${h(e.orderId)}">Order</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`
       : '<div class="p-8 text-center text-sm text-slate-500">No entries in this period.</div>'}
   </div>`;
   $$('[data-ft]', box).forEach(b => b.onclick = () => { S.finType = b.dataset.ft; renderFinance(); });
-  $$('[data-fgo]', box).forEach(b => b.onclick = () => b.dataset.fgo === 'overdue' ? openOrdersTile('overdue', '', '') : openOrdersTile('shipping', S.finRange.from, S.finRange.to));
+  $$('[data-fgo]', box).forEach(b => b.onclick = () => {
+    if (b.dataset.fgo === 'shipping') return openOrdersTile('shipping', S.finRange.from, S.finRange.to);
+    openOrdersTile(b.dataset.fgo === 'refunds' ? 'waitingRefund' : 'overdue', '', '');
+  });
   $$('[data-fe]', box).forEach(b => b.onclick = () => expenseEditor(S.fin.entries.find(e => e.entryId === b.dataset.fe)));
   $$('[data-fo]', box).forEach(b => b.onclick = () => openOrder(b.dataset.fo));
   $$('[data-fd]', box).forEach(b => b.onclick = async () => {
@@ -2678,6 +2868,41 @@ function expenseEditor(e) {
 /* =====================================================================
  * SETTINGS (store details + PIN)
  * ===================================================================== */
+function bindImageFolderSettings(card) {
+  const key = Session.user.userId, supported = directoryPickerAvailable();
+  const status = $('[data-folder-status]', card), choose = $('[data-settings-folder]', card);
+  const downloads = $('[data-settings-downloads]', card), reset = $('[data-settings-folder-reset]', card);
+  function draw(preference) {
+    if (!card.isConnected) return;
+    const folderName = preference?.handle?.name;
+    status.textContent = !supported ? 'Browser Downloads. Folder selection is unavailable here. Download or use Share / Save to Photos when offered.'
+      : folderName ? `Preferred folder · ${folderName}`
+      : preference?.mode === 'downloads' ? 'Browser Downloads'
+      : 'No folder selected. MyBizz will ask on your next image download.';
+    choose.textContent = folderName ? 'Change folder' : 'Choose folder';
+    choose.hidden = downloads.hidden = !supported;
+    reset.hidden = !preference;
+  }
+  let busySetting = false;
+  function action(getPreference, message) {
+    return async () => {
+      if (busySetting) return;
+      busySetting = true;
+      try {
+        const preference = await getPreference();
+        const stored = await rememberImageFolder(key, preference);
+        draw(preference);
+        toast(stored ? message : 'The change is available for this page session only.', stored ? 'ok' : 'warn');
+      } catch (error) {
+        if (error.name !== 'AbortError') toast('Could not open the folder picker. Try using Downloads.', 'warn');
+      } finally { busySetting = false; }
+    };
+  }
+  choose.onclick = action(async () => ({ mode: 'folder', handle: await pickImageFolder() }), 'Preferred image folder saved');
+  downloads.onclick = action(() => ({ mode: 'downloads' }), 'Image downloads will use your browser’s Downloads');
+  reset.onclick = action(() => null, 'Image save preference reset');
+  imageFolderPreference(key).then(draw);
+}
 function viewSettings(v) {
   const st = S.settings, isAdmin = Session.user.role === 'Admin';
   const field = (k, label, ph = '', type = 'text') => `<div><label class="label" for="s-${k}">${label}</label><input id="s-${k}" data-s="${k}" type="${type}" class="input" value="${h(st[k] || '')}" placeholder="${h(ph)}"></div>`;
@@ -2737,7 +2962,21 @@ function viewSettings(v) {
         <div><label class="label" for="p-new2">Repeat new PIN</label><input id="p-new2" class="input tracking-[.4em]" type="password" inputmode="numeric" maxlength="6" autocomplete="new-password"></div>
         <button class="btn btn-primary w-full" data-busy="Saving…">Change PIN</button>
       </form></div>`}
-  </div>`;
+  </div>
+  ${isAdmin ? '' : `<section id="image-save-settings" class="card mt-4">
+    <div class="card-h"><h2 class="card-t">Download / Image Save Folder</h2></div>
+    <div class="space-y-2 p-4">
+      <p class="break-words text-sm font-semibold" data-folder-status role="status">Checking this browser’s preference…</p>
+      <p class="text-xs text-slate-600">For invoice and finance chart PNGs on this browser and device.</p>
+      <div class="flex flex-wrap gap-2">
+        <button type="button" class="btn btn-primary btn-sm" data-settings-folder hidden>Choose folder</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-settings-downloads hidden>Use Downloads</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-settings-folder-reset hidden>Reset preference</button>
+      </div>
+    </div>
+  </section>`}`;
+  const imageSaveSettings = $('#image-save-settings', v);
+  if (imageSaveSettings) bindImageFolderSettings(imageSaveSettings);
   const rb = $('#s-renew', v); if (rb) rb.onclick = openRenewal;
   const sf = $('#s-form', v);
   if (sf) sf.onsubmit = e => {
