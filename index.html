@@ -225,7 +225,7 @@ const Api = (() => {
         if (--pending === 0) setTimeout(() => { if (pending === 0) showLoading(false); }, 0);
       });
   }
-  const WRITES = new Set(['saveProduct', 'deleteProduct', 'uploadProductImage', 'adjustStock', 'createOrder', 'addPayment', 'extendPayment', 'modifyPayment', 'refundOverpayment', 'cancelOrder',
+  const WRITES = new Set(['saveProduct', 'deleteProduct', 'uploadProductImage', 'adjustStock', 'createOrder', 'addPayment', 'extendPayment', 'modifyPayment', 'refundOverpayment', 'recordRefund', 'cancelOrder',
     'saveExpense', 'deleteFinanceEntry', 'saveStoreSettings', 'saveStoreLogo', 'editOrder', 'deleteOrder', 'updateFulfillment']);
   function authed(fn, ...args) {
     if (WRITES.has(fn) && S.sub && S.sub.locked) { openRenewal(); return Promise.reject(err('Your subscription has ended, so your store is read-only. Renew your plan to make changes.', 'SUBSCRIPTION_EXPIRED')); }
@@ -1371,6 +1371,7 @@ function renderOverdueAlert() {
 /** Opens Orders on a tile (overdue, shipping…) for a date range ('' = all dates). */
 function openOrdersTile(tile, from, to) {
   S.ordersFilter = { from: from || '', to: to || '', q: '', tile };
+  S.ordersPage = 1;
   go('orders');
 }
 
@@ -1697,10 +1698,14 @@ const ORDER_TILES = [
   ['Partial', 'Partially paid', o => o.orderStatus !== 'Cancelled' && o.paymentStatus === 'Partial', 'balance', 'amber'],
   ['Paid', 'Exact Amount', o => o.orderStatus !== 'Cancelled' && o.paymentStatus === 'Paid' && !overpaymentPending(o), 'total', 'green'],
   ['waitingRefund', 'Waiting for Refund', o => overpaymentPending(o) > 0, 'pendingOverpayment', 'amber'],
-  ['Refunded', 'Refunded', o => o.paymentStatus === 'Refunded' && !overpaymentPending(o), 'overpaymentRefunded', 'blue'],
+  ['Refunded', 'Refunded', o => refundedTotalOf(o) > 0, 'refundedTotal', 'blue'],
   ['overdue', 'Overdue', o => overdueAge(o) > 0, 'balance', 'rose'],
   ['Cancelled', 'Cancelled', o => o.orderStatus === 'Cancelled', 'total', 'neutral']
 ];
+/* "All dates" shows every order, cancelled ones too, with no tile selected. */
+const ANY_TILE = ['any', 'All orders', () => true, 'total', 'neutral'];
+const ORDERS_PER_PAGE = 50;
+const FULFILLMENT_STEPS = ['Order Placed', 'In-Transit', 'Delivered'];
 function filterOrders(orders, { from, to, q }) {
   const search = q.trim().toLowerCase();
   return orders.filter(order => {
@@ -1740,12 +1745,13 @@ function viewOrders(v) {
     renderOrderList();
   };
   allDates.setAttribute('aria-pressed', String(!f.from && !f.to));
-  from.oninput = to.oninput = filterDates;
-  allDates.onclick = () => { from.value = to.value = ''; filterDates(); };
-  search.oninput = () => { f.q = search.value.trim(); renderOrderList(); };
+  from.oninput = to.oninput = () => { S.ordersPage = 1; filterDates(); };
+  /* All dates = reset: no date range, no search, no tile: every order, 50 per page. */
+  allDates.onclick = () => { from.value = to.value = search.value = ''; Object.assign(f, { q: '', tile: 'any' }); S.ordersPage = 1; filterDates(); };
+  search.oninput = () => { f.q = search.value.trim(); S.ordersPage = 1; renderOrderList(); };
   $('#of', v).onsubmit = e => { e.preventDefault(); };
   $('#of button[data-busy]', v).onclick = e => busy(e.currentTarget, loadOrders());
-  $('#o-tiles', v).onclick = e => { const t = e.target.closest('[data-tile]'); if (t) { f.tile = t.dataset.tile; renderOrderList(); } };
+  $('#o-tiles', v).onclick = e => { const t = e.target.closest('[data-tile]'); if (t) { f.tile = t.dataset.tile; S.ordersPage = 1; renderOrderList(); } };
   $('#new-order', v).onclick = openNewOrder;
   renderOrderList(); loadOrders();
 }
@@ -1757,13 +1763,23 @@ function loadOrders() {
 function renderOrderTiles(all) {
   const box = $('#o-tiles'); if (!box) return;
   const f = S.ordersFilter;
+  const line = (label, value) => `<div class="flex justify-between gap-2"><span class="truncate">${label}</span><span class="shrink-0 font-semibold">${value}</span></div>`;
   box.innerHTML = ORDER_TILES.filter(t => t[0] !== 'overdue' || overdueLimit() > 0).map(([k, label, test, amt, tone]) => {
-    const list = all.filter(test), sum = list.reduce((s, o) => s + (k === 'waitingRefund' ? overpaymentPending(o) : num(o[amt])), 0), on = f.tile === k;
-    const sub = amt === 'balance' ? `${money(sum)} to collect` : k === 'waitingRefund' ? `${money(sum)} to refund` : money(sum);
+    const list = all.filter(test), on = f.tile === k;
+    const sum = list.reduce((s, o) => s + (k === 'waitingRefund' ? overpaymentPending(o) : k === 'Refunded' ? refundedTotalOf(o) : num(o[amt])), 0);
+    const sub = amt === 'balance' ? `${money(sum)} to collect` : k === 'waitingRefund' ? `${money(sum)} to refund` : k === 'Refunded' ? `${money(sum)} refunded` : money(sum);
+    /* inline breakdowns: delivery progress of active orders; refunds by type (orders · amount) */
+    const detail = k === 'all' ? FULFILLMENT_STEPS.map(st => line(st, list.filter(o => fulfillmentOf(o) === st).length)).join('')
+      : k === 'Refunded' ? REFUND_TYPES.map(t => {
+          const got = list.filter(o => num(o.refunds ? o.refunds[t] : t === 'Overpayment Refund' ? o.overpaymentRefunded : 0) > 0);
+          const amount = got.reduce((s, o) => s + num(o.refunds ? o.refunds[t] : o.overpaymentRefunded), 0);
+          return line(t.replace(' Refund', ''), `${got.length} · ${money(amount)}`);
+        }).join('') : '';
     return `<button data-tile="${k}" data-tone="${tone}" class="card tile p-3 text-left transition" aria-pressed="${on}">
       <div class="text-xs font-semibold uppercase tracking-wide text-slate-600">${label}</div>
       <div class="tile-value mt-0.5 text-2xl font-bold">${list.length}</div>
-      <div class="truncate text-xs text-slate-600">${sub}</div></button>`;
+      <div class="truncate text-xs text-slate-600">${sub}</div>
+      ${detail ? `<div class="mt-1.5 space-y-0.5 border-t border-black/5 pt-1.5 text-[11px] leading-4 text-slate-600">${detail}</div>` : ''}</button>`;
   }).join('');
 }
 function renderOrderList() {
@@ -1777,11 +1793,15 @@ function renderOrderList() {
   breakdown.innerHTML = shipping ? '<div class="mb-3 flex items-center justify-between gap-3"><h2 class="font-semibold">Shipping breakdown</h2><button type="button" class="btn btn-secondary btn-sm" data-exit-breakdown>Back to orders</button></div>' : '';
   const exit = $('[data-exit-breakdown]', breakdown);
   if (exit) exit.onclick = () => { f.tile = 'all'; renderOrderList(); };
-  const tile = ORDER_TILES.find(t => t[0] === f.tile && (t[0] !== 'overdue' || overdueLimit())) || ORDER_TILES[0];
+  const tile = f.tile === 'any' ? ANY_TILE : ORDER_TILES.find(t => t[0] === f.tile && (t[0] !== 'overdue' || overdueLimit())) || ORDER_TILES[0];
   const rows = filtered.filter(shipping ? o => o.orderStatus !== 'Cancelled' && num(o.shippingFee) > 0 : tile[2]);
-  const what = shipping ? 'orders with a shipping fee' : tile[0] === 'all' ? 'orders' : tile[0] === 'waitingRefund' ? 'orders waiting for a refund' : `${tile[1].toLowerCase()} orders`;
+  const what = shipping ? 'orders with a shipping fee' : ['all', 'any'].includes(tile[0]) ? 'orders' : tile[0] === 'waitingRefund' ? 'orders waiting for a refund' : `${tile[1].toLowerCase()} orders`;
   if (!rows.length) { box.innerHTML = `<div class="p-8 text-center text-sm text-slate-500">No ${what} match these filters.</div>`; return; }
   box.onclick = e => {
+    const refundBtn = e.target.closest('[data-process-refund]');
+    if (refundBtn) { const order = (S.orders || []).find(o => o.orderId === refundBtn.dataset.processRefund); if (order) refundEditor(null, order, 'Overpayment Refund'); return; }
+    const pageBtn = e.target.closest('[data-page]');
+    if (pageBtn) { S.ordersPage = +pageBtn.dataset.page; renderOrderList(); $('#o-list').scrollIntoView({ block: 'start', behavior: 'smooth' }); return; }
     const receipt = e.target.closest('[data-order-receipt]');
     if (receipt) return previewReceipt(receipt.dataset.orderReceipt);
     const details = e.target.closest('[data-order-details]');
@@ -1798,21 +1818,33 @@ function renderOrderList() {
   };
   if (shipping) return renderShippingList(box, rows);
   const sum = k => rows.reduce((s, o) => s + num(o[k]), 0);
-  box.innerHTML = mobileOrderCards(rows) + `<div class="hidden overflow-x-auto sm:block"><table class="min-w-full divide-y divide-slate-100">
+  /* 50 orders per page (totals below still cover every matching order) */
+  const pages = Math.max(1, Math.ceil(rows.length / ORDERS_PER_PAGE));
+  const page = Math.min(Math.max(1, S.ordersPage || 1), pages); S.ordersPage = page;
+  const first = (page - 1) * ORDERS_PER_PAGE, pageRows = rows.slice(first, first + ORDERS_PER_PAGE);
+  const pager = pages > 1 ? `<div class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 px-4 py-3 text-sm">
+    <span class="text-slate-600">Showing <b>${first + 1}–${first + pageRows.length}</b> of <b>${rows.length}</b> ${what}</span>
+    <div class="flex items-center gap-2"><button type="button" class="btn btn-secondary btn-sm" data-page="${page - 1}" ${page === 1 ? 'disabled' : ''}>‹ Previous</button>
+      <span class="text-slate-600">Page ${page} of ${pages}</span>
+      <button type="button" class="btn btn-secondary btn-sm" data-page="${page + 1}" ${page === pages ? 'disabled' : ''}>Next ›</button></div></div>` : '';
+  const processRefund = (o, cls) => tile[0] === 'waitingRefund' && overpaymentPending(o) > 0 && o.orderStatus !== 'Cancelled'
+    ? `<button type="button" class="btn btn-primary btn-sm ${cls}" data-process-refund="${h(o.orderId)}">Process Refund</button>` : '';
+  box.innerHTML = mobileOrderCards(pageRows, false, processRefund) + `<div class="hidden overflow-x-auto sm:block"><table class="min-w-full divide-y divide-slate-100">
     <thead class="bg-slate-50"><tr><th class="th">Invoice</th><th class="th">Date</th><th class="th">Miner</th><th class="th text-right">Pcs</th><th class="th text-right">Total</th><th class="th text-right">Paid</th><th class="th text-right">Balance</th><th class="th">Payment</th><th class="th">Status</th></tr></thead>
-    <tbody class="divide-y divide-slate-100">${rows.map(o => { const late = overdueAge(o); return `<tr class="cursor-pointer ${late ? 'bg-rose-50 hover:bg-rose-100/70' : 'hover:bg-brand-50/40'} ${o.orderStatus === 'Cancelled' ? 'opacity-60' : ''}" data-open="${h(o.orderId)}">
+    <tbody class="divide-y divide-slate-100">${pageRows.map(o => { const late = overdueAge(o); return `<tr class="cursor-pointer ${late ? 'bg-rose-50 hover:bg-rose-100/70' : 'hover:bg-brand-50/40'} ${o.orderStatus === 'Cancelled' ? 'opacity-60' : ''}" data-open="${h(o.orderId)}">
       <td class="td font-semibold text-brand-700 ${late ? 'border-l-4 border-rose-500' : ''}"><button type="button" class="whitespace-nowrap hover:underline" data-order-details="${h(o.orderId)}">${h(o.invoiceNo)}</button></td><td class="td whitespace-nowrap">${fmtOrderDate(o)}${o.paymentDueDate && o.balance > 0 && o.orderStatus !== 'Cancelled' ? `<div class="text-xs text-slate-600">Due ${fmtDate(o.paymentDueDate)}</div>` : ''}</td>
       <td class="td"><div class="font-medium">${h(o.minerName)}</div><div class="text-xs text-slate-500">${h(o.phone)}</div></td>
       <td class="td text-right">${o.itemCount}</td><td class="td text-right">${money(o.total)}</td><td class="td text-right">${money(o.amountPaid)}</td>
       <td class="td text-right font-semibold ${o.balance > 0 && o.orderStatus !== 'Cancelled' ? 'text-rose-700' : ''}">${money(o.balance)}</td>
       <td class="td whitespace-nowrap">${payBadge(o)}${late ? ` <span class="badge bg-rose-600 text-white" title="${plural(late, 'day')} past the due date">Overdue · ${late} d</span>` : ''}
         ${overpaymentPending(o) ? `<div class="mt-1 text-xs font-semibold text-amber-800">${money(overpaymentPending(o))} to refund</div>` : ''}
+        ${processRefund(o, 'mt-1')}
         ${o.receiptUrl ? `<button type="button" class="mt-1 block text-xs font-semibold text-brand-700 hover:underline" data-order-receipt="${h(o.orderId)}" aria-label="Preview receipt for ${h(o.invoiceNo)}">Preview Receipt</button>` : ''}</td><td class="td">${fulfillmentControl(o)}</td></tr>`; }).join('')}</tbody>
     <tfoot class="bg-slate-50 text-sm font-semibold"><tr><td class="td" colspan="4">${plural(rows.length, 'order')}${tile[0] === 'waitingRefund' ? ` · ${money(rows.reduce((s, o) => s + overpaymentPending(o), 0))} to refund` : ''}</td>
       <td class="td text-right">${money(sum('total'))}</td><td class="td text-right">${money(sum('amountPaid'))}</td><td class="td text-right">${money(sum('balance'))}</td><td colspan="2"></td></tr></tfoot>
-  </table></div>`;
+  </table></div>` + pager;
 }
-function mobileOrderCards(rows, shipping = false) {
+function mobileOrderCards(rows, shipping = false, extra = () => '') {
   const cell = (label, amount) => `<div class="min-w-0 break-words"><dt class="text-xs text-slate-500">${label}</dt><dd class="font-semibold text-ink">${money(amount)}</dd></div>`;
   return `<div class="divide-y divide-slate-100 sm:hidden">${rows.map(o => {
     const late = overdueAge(o), paid = shipping ? shippingPaid(o) : o.amountPaid;
@@ -1828,7 +1860,7 @@ function mobileOrderCards(rows, shipping = false) {
       <dl class="grid grid-cols-3 gap-2 text-sm">${shipping ? cell('Shipping fee', o.shippingFee) + cell('Collected', paid) + cell('Shipping due', num(o.shippingFee) - paid)
         : cell('Total', o.total) + cell('Paid', paid) + cell('Balance', o.balance)}</dl>
       ${shipping ? '' : `<div class="flex flex-wrap items-center justify-between gap-2">
-        ${fulfillmentControl(o)}
+        ${fulfillmentControl(o)}${extra(o, '')}
         ${o.receiptUrl ? `<button type="button" class="btn btn-secondary btn-sm" data-order-receipt="${h(o.orderId)}">Preview receipt</button>` : ''}</div>`}
     </div>`;
   }).join('')}</div>`;
@@ -1914,12 +1946,14 @@ function drawOrder(m, b) {
         ${o.shippingFee ? `<div class="flex justify-between"><span class="text-slate-500">Shipping</span><span>${money(o.shippingFee)}</span></div>` : ''}
         <div class="flex justify-between font-bold"><span>Total</span><span>${money(o.total)}</span></div>
         <div class="flex justify-between"><span class="text-slate-500">Amount received</span><span>${money(o.amountPaid)}</span></div>
-        ${o.overpaymentRefunded ? `<div class="flex justify-between gap-2"><span>Overpayment refunded</span><span>${money(o.overpaymentRefunded)}</span></div>` : ''}
+        ${REFUND_TYPES.filter(t => num(o.refunds && o.refunds[t])).map(t => `<div class="flex justify-between gap-2 text-sky-800"><span>${h(t)}</span><span>−${money(o.refunds[t])}</span></div>`).join('')
+          || (o.overpaymentRefunded ? `<div class="flex justify-between gap-2"><span>Overpayment refunded</span><span>${money(o.overpaymentRefunded)}</span></div>` : '')}
         <div class="flex justify-between font-semibold ${o.balance > 0 ? 'text-rose-700' : 'text-emerald-700'}"><span>Balance</span><span>${money(o.balance)}</span></div>
       </div>
     </div>
     ${pending ? `<div class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
-      <span class="font-semibold">${money(pending)} waiting for refund</span><button type="button" class="btn btn-secondary btn-sm" data-mark-refunded data-w>Mark as Refunded</button></div>` : ''}
+      <span class="font-semibold">${money(pending)} waiting for refund</span><button type="button" class="btn btn-secondary btn-sm" data-mark-refunded data-w>Mark as Refund</button></div>`
+      : refundableOf(o) > 0 ? `<div class="mt-3 flex justify-end"><button type="button" class="btn btn-ghost btn-sm" data-mark-refunded data-w title="Record money you returned to the miner">Mark as Refund</button></div>` : ''}
     <div class="mt-4 overflow-x-auto rounded-lg border border-slate-200"><table class="min-w-full divide-y divide-slate-100 text-sm">
       <thead class="bg-slate-50"><tr><th class="th">Item</th><th class="th text-right">Qty</th><th class="th text-right">Price</th><th class="th text-right">Amount</th></tr></thead>
       <tbody class="divide-y divide-slate-100">${b.items.map(i => `<tr><td class="td"><div class="font-medium">${h(i.productName)}</div><div class="text-xs text-slate-500">${h(i.variation || 'No variation')} · ${h(i.sku)}</div></td>
@@ -1931,6 +1965,7 @@ function drawOrder(m, b) {
       ${b.payments.length ? `<div class="divide-y divide-slate-100 rounded-lg border border-slate-200">${b.payments.map((p, index) => `<div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
         <span class="min-w-0 flex-1 basis-36"><span class="font-medium">${h(paymentLabel(p.category))}</span> <span class="text-slate-500">· ${fmtDate(p.date)} · ${h(p.method)}</span>${p.paymentState === 'Voided' ? ' <span class="badge bg-slate-100 text-slate-700">Voided</span>' : ''}</span>
         <span class="font-semibold ${p.paymentState === 'Voided' ? 'text-slate-500 line-through' : p.type === 'Expense' || p.amount < 0 ? 'text-rose-700' : 'text-emerald-700'}">${p.type === 'Expense' ? '−' : ''}${money(p.amount)}</span>
+        ${refundTypeOf(p) && p.receiptUrl ? `<button type="button" class="btn btn-ghost btn-sm" data-refund-receipt="${h(p.entryId)}">View receipt</button>` : ''}
         ${isActivePayment(p) && o.orderStatus !== 'Cancelled' ? `<div class="flex flex-wrap gap-1">${p.amount > 0 ? `<button type="button" class="btn btn-ghost btn-sm" data-edit-payment="${index}" data-w>Edit payment</button>` : ''}
           <button type="button" class="btn btn-danger btn-sm" data-void-payment="${index}" data-w>${p.amount < 0 ? 'Void adjustment' : 'Void payment'}</button></div>` : ''}</div>`).join('')}</div>`
         : '<p class="text-sm text-slate-500">No payment yet.</p>'}
@@ -1961,7 +1996,8 @@ function drawOrder(m, b) {
   const extend = $('[data-extend-payment]', m.el);
   if (extend) extend.onclick = () => paymentExtensionEditor(m, o);
   const refund = $('[data-mark-refunded]', m.el);
-  if (refund) refund.onclick = () => refundOverpaymentEditor(m, o, methods);
+  if (refund) refund.onclick = () => refundEditor(m, o, pending ? 'Overpayment Refund' : 'Partial Refund');
+  $$('[data-refund-receipt]', m.el).forEach(b => b.onclick = () => previewRefundReceipt(o.orderId, b.dataset.refundReceipt));
   $$('[data-edit-payment]', m.el).forEach(button => button.onclick = () => paymentEditor(m, o, b.payments[+button.dataset.editPayment]));
   $$('[data-void-payment]', m.el).forEach(button => button.onclick = () => voidPayment(m, o, b.payments[+button.dataset.voidPayment], button));
   const pf = $('#pay-f', m.el);
@@ -1993,25 +2029,83 @@ function refreshPaymentDetails(modal, bundle) {
   if (S.view === 'orders') loadOverdueAlert();
   if (S.view === 'finance') loadFinance();
 }
-function refundOverpaymentEditor(parent, order, methods) {
-  const pending = overpaymentPending(order);
+/* ---------- Refunds ---------- */
+const REFUND_TYPES = ['Partial Refund', 'Overpayment Refund', 'Full Refund'];
+const refundTypeOf = p => p.type === 'Expense' && p.orderId && p.paymentState !== 'Voided' ? (p.category === 'Refund' ? 'Full Refund' : REFUND_TYPES.includes(p.category) ? p.category : '') : '';
+/** What can still be returned: everything received, less refunds already made (older lists may not send it). */
+const refundableOf = o => o.refundable ?? Math.max(0, round2(num(o.amountPaid) - num(o.overpaymentRefunded) - num(o.otherRefunds)));
+const refundedTotalOf = o => num(o.refundedTotal) || num(o.overpaymentRefunded);
+/**
+ * "Mark as Refund": the type (overpayment / partial / full), the amount, how and when it was returned, and an optional
+ * screenshot of the refund receipt (saved in the store's Drive folder). Every refund is saved as an expense.
+ * parent = the order modal to refresh, or null when opened from the Orders list ("Process Refund").
+ */
+function refundEditor(parent, order, preferType) {
+  const methods = list(S.settings.paymentMethods || 'Cash, GCash, Bank Transfer, COD, Other');
   const options = Array.from(new Set([...methods, order.paymentMethod].filter(Boolean)));
-  const modal = openModal({ title: 'Mark as Refunded', size: 'sm',
-    body: `<form id="overpayment-refund-form" class="space-y-3">
-      <p class="text-sm">Record this refund after you return <strong>${money(pending)}</strong> to ${h(order.minerName)}. Cash on hand will decrease by this amount.</p>
-      <div><label class="label" for="refund-method">Refund method</label><select class="input" id="refund-method" required><option value="">Choose…</option>${options.map(method => `<option>${h(method)}</option>`).join('')}</select></div>
-      <div><label class="label" for="refund-date">Refund date</label><input class="input" type="date" id="refund-date" value="${businessToday()}" max="${businessToday()}" required></div>
-    </form>`, footer: '<button type="button" class="btn btn-secondary" data-close>Cancel</button><button type="submit" class="btn btn-primary" form="overpayment-refund-form" data-save data-w>Record refund</button>' });
+  const pending = overpaymentPending(order), refundable = refundableOf(order);
+  const types = REFUND_TYPES.filter(t => t !== 'Overpayment Refund' || pending > 0);
+  const st = { type: types.includes(preferType) ? preferType : pending > 0 ? 'Overpayment Refund' : 'Partial Refund', picture: '' };
+  const amountFor = t => t === 'Overpayment Refund' ? pending : t === 'Full Refund' ? refundable : null;
+  const modal = openModal({ title: 'Mark as Refund', size: 'md',
+    body: `<form id="refund-form" class="space-y-3">
+      <div class="rounded-lg bg-slate-50 p-3 text-sm"><div class="font-semibold">${h(order.invoiceNo)} · ${h(order.minerName)}</div>
+        <div class="mt-1 grid grid-cols-2 gap-x-4 gap-y-0.5 text-slate-600 sm:grid-cols-4">
+          <span>Total <b class="text-ink">${money(order.total)}</b></span><span>Received <b class="text-ink">${money(order.amountPaid)}</b></span>
+          <span>Refunded <b class="text-ink">${money(refundedTotalOf(order))}</b></span><span>Can refund <b class="text-ink">${money(refundable)}</b></span></div>
+        ${pending ? `<div class="mt-1 font-semibold text-amber-800">${money(pending)} overpaid · waiting for refund</div>` : ''}</div>
+      <div><span class="label">Refund type</span><div class="flex flex-wrap rounded-lg bg-slate-100 p-1" role="radiogroup">${types.map(t => `<button type="button" class="seg" role="radio" data-rt="${h(t)}">${h(t)}</button>`).join('')}</div>
+        <p class="mt-1 text-xs text-slate-500" id="refund-help"></p></div>
+      <div class="grid grid-cols-2 gap-3">
+        <div><label class="label" for="refund-amount">Amount refunded</label><input class="input" type="number" id="refund-amount" step="0.01" min="0.01" max="${refundable}" required></div>
+        <div><label class="label" for="refund-date">Refund date</label><input class="input" type="date" id="refund-date" value="${businessToday()}" max="${businessToday()}" required></div>
+        <div class="col-span-2 sm:col-span-1"><label class="label" for="refund-method">Refund method</label><select class="input" id="refund-method" required><option value="">Choose…</option>${options.map(method => `<option>${h(method)}</option>`).join('')}</select></div>
+        <div class="col-span-2 sm:col-span-1"><label class="label" for="refund-note">Reason / note <span class="font-normal text-slate-400">(optional)</span></label><input class="input" id="refund-note" maxlength="300" placeholder="e.g. Damaged item"></div>
+      </div>
+      <div class="rounded-lg border border-slate-200 bg-slate-50 p-3"><label for="refund-receipt" class="label">Refund receipt screenshot <span class="font-normal text-slate-400">(optional, recommended)</span></label>
+        <input id="refund-receipt" type="file" accept="image/png,image/jpeg,image/webp" class="block w-full text-sm">
+        <p class="mt-1 text-xs text-slate-600">Saved in your store's Google Drive folder and linked to this refund.</p>
+        <img id="refund-thumb" alt="Selected refund receipt" class="mt-2 hidden max-h-40 rounded-lg border border-slate-200 bg-white object-contain"></div>
+      <p class="text-xs text-slate-500">The refund is recorded as an expense: it lowers Cash on hand and Net Income.</p>
+    </form>`, footer: '<button type="button" class="btn btn-secondary" data-close>Cancel</button><button type="submit" class="btn btn-primary" form="refund-form" data-save data-busy="Saving…" data-w>Record refund</button>' });
+  const amount = $('#refund-amount', modal.body), file = $('#refund-receipt', modal.body), thumb = $('#refund-thumb', modal.body);
+  const draw = () => {
+    $$('[data-rt]', modal.body).forEach(b => { const on = b.dataset.rt === st.type; b.classList.toggle('active', on); b.setAttribute('aria-checked', String(on)); });
+    const fixed = amountFor(st.type);
+    amount.readOnly = fixed !== null;
+    if (fixed !== null) amount.value = fixed; else if (num(amount.value) <= 0 || num(amount.value) > refundable) amount.value = '';
+    $('#refund-help', modal.body).textContent = st.type === 'Overpayment Refund' ? `Returns the ${money(pending)} paid above the order total.`
+      : st.type === 'Full Refund' ? `Returns everything not refunded yet (${money(refundable)}). Cancel the order separately if it will not be delivered.`
+      : `Returns part of the payment, up to ${money(refundable)} (for example a damaged or missing item).`;
+  };
+  $$('[data-rt]', modal.body).forEach(b => b.onclick = () => { st.type = b.dataset.rt; draw(); if (st.type === 'Partial Refund') amount.focus(); });
+  file.onchange = () => {
+    st.picture = ''; thumb.classList.add('hidden');
+    const f = file.files[0]; if (!f) { st.reading = null; return; }
+    const read = ['image/png', 'image/jpeg', 'image/webp'].includes(f.type) && f.size <= 1.5 * 1024 * 1024 ? readReceipt(file) : resizeImage(f, 2000);
+    st.reading = read.then(data => { st.picture = data; thumb.src = data; thumb.classList.remove('hidden'); return data; })
+      .catch(e => { file.value = ''; st.picture = ''; throw new Error(e && e.message ? e.message : 'This file cannot be read as a picture.'); });
+    st.reading.catch(e => toast(e.message, 'error'));
+  };
   $('[data-close]', modal.el).onclick = () => modal.close();
-  $('#overpayment-refund-form', modal.body).onsubmit = e => {
+  $('#refund-form', modal.body).onsubmit = e => {
     e.preventDefault();
-    const input = { method: $('#refund-method', modal.body).value, date: $('#refund-date', modal.body).value,
-      expectedPending: pending, expectedRefunded: num(order.overpaymentRefunded) };
-    busy($('[data-save]', modal.el), Api.authed('refundOverpayment', order.orderId, input).then(bundle => {
-      modal.close(); refreshPaymentDetails(parent, bundle); toast(`Refund of ${money(pending)} recorded`);
+    const value = round2(num(amount.value));
+    if (!(value > 0) || value > refundable + 0.004) { amount.focus(); return toast(`Enter an amount from ${money(0.01)} to ${money(refundable)}.`, 'error'); }
+    if (!$('#refund-method', modal.body).value) { $('#refund-method', modal.body).focus(); return toast('Choose the refund method.', 'error'); }
+    const send = () => Promise.resolve(file.files.length ? st.reading : null).then(() => Api.authed('recordRefund', order.orderId, {
+      type: st.type, amount: value, method: $('#refund-method', modal.body).value, date: $('#refund-date', modal.body).value,
+      note: $('#refund-note', modal.body).value.trim(), receipt: st.picture || undefined, expectedRefundable: refundable }));
+    busy($('[data-save]', modal.el), send().then(bundle => {
+      modal.close(); toast(`${st.type} of ${money(value)} recorded`);
+      if (parent && parent.el.isConnected) refreshPaymentDetails(parent, bundle);
+      else { S.fin = null; refreshOrderRow(bundle.order); if (S.view === 'orders') loadOrders(); }
     }).catch(showErr));
   };
+  draw();
+  return modal;
 }
+function previewRefundReceipt(orderId, entryId) { return receiptLightbox('Refund receipt', () => Api.authed('refundReceipt', orderId, entryId)); }
 function paymentExtensionEditor(parent, order) {
   const current = orderDueDate(order), today = businessToday(), base = current > today ? current : today;
   const firstDate = addDays(base, 1);
@@ -2266,11 +2360,11 @@ function cancelOrderFlow(parent, b) {
   const m = openModal({ title: `Cancel ${o.invoiceNo}?`, size: 'sm',
     body: `<p class="mb-3 text-sm text-slate-600">The order stays in your records, marked as cancelled.</p>
       <label class="mb-2 flex items-start gap-2 text-sm"><input type="checkbox" id="c-restock" checked class="mt-0.5 h-4 w-4 accent-brand-500"> Put the items back in stock</label>
-      ${o.amountPaid > num(o.overpaymentRefunded) ? `<label class="flex items-start gap-2 text-sm"><input type="checkbox" id="c-refund" class="mt-0.5 h-4 w-4 accent-brand-500"> I returned ${money(round2(o.amountPaid - num(o.overpaymentRefunded)))} to the miner (record it as a Refund expense)</label>` : ''}`,
+      ${refundableOf(o) > 0 ? `<label class="flex items-start gap-2 text-sm"><input type="checkbox" id="c-refund" class="mt-0.5 h-4 w-4 accent-brand-500"> I returned ${money(refundableOf(o))} to the miner (record it as a Full Refund expense)</label>` : ''}`,
     footer: `<button class="btn btn-secondary" data-no>Keep order</button><button class="btn btn-danger" data-yes data-busy="Cancelling…">Cancel order</button>` });
   $('[data-no]', m.el).onclick = () => m.close();
   $('[data-yes]', m.el).onclick = e => busy(e.currentTarget, Api.authed('cancelOrder', o.orderId, { restock: $('#c-restock', m.el).checked, refund: !!$('#c-refund', m.el)?.checked,
-    expectedReturn: round2(o.amountPaid - num(o.overpaymentRefunded)), expectedRefunded: num(o.overpaymentRefunded) })
+    expectedReturn: refundableOf(o), expectedRefunded: num(o.overpaymentRefunded) })
     .then(nb => { if (nb.products) S.products = nb.products; S.fin = null; m.close(); drawOrder(parent, nb); refreshOrderRow(nb.order); toast('Order cancelled'); })
     .catch(showErr));
 }
@@ -2616,6 +2710,7 @@ function viewFinance(v) {
   }
   const r = S.finRange;
   const presets = [['today', 'Today'], ['7d', '7 days'], ['month', 'This month'], ['lastmonth', 'Last month'], ['year', 'This year'], ['all', 'All time']];
+  const showFundsChart = S.settings.showFundsChart === 'Yes';                 // Settings toggle; hidden by default
   v.innerHTML = `
   <div class="mb-4 flex flex-wrap items-end justify-between gap-3">
     <div><h1 class="text-xl font-bold">Finances</h1><p class="text-sm text-slate-500">Money received, expenses, cash on hand and what miners still owe.</p></div>
@@ -2623,8 +2718,8 @@ function viewFinance(v) {
   </div>
   <section class="card mb-4" aria-labelledby="funds-title">
     <div class="card-h flex-wrap">
-      <h2 id="funds-title" class="text-base font-semibold">Funds Received by Payment Method</h2>
-      <button type="button" id="funds-export" class="btn btn-secondary btn-sm" disabled>Download as PNG</button>
+      <h2 id="funds-title" class="text-base font-semibold">${showFundsChart ? 'Funds Received by Payment Method' : 'Period'}</h2>
+      <button type="button" id="funds-export" class="btn btn-secondary btn-sm ${showFundsChart ? '' : 'hidden'}" disabled>Download as PNG</button>
     </div>
     <div class="space-y-4 p-4">
       <div class="flex flex-wrap items-end justify-between gap-3">
@@ -2635,7 +2730,8 @@ function viewFinance(v) {
           <p id="f-range-error" class="col-span-2 hidden text-xs text-rose-700" role="alert"></p>
         </form>
       </div>
-      <div id="funds-content"><p class="py-5 text-center text-sm text-slate-500">Loading payments…</p></div>
+      ${showFundsChart ? '<div id="funds-content"><p class="py-5 text-center text-sm text-slate-500">Loading payments…</p></div>'
+        : '<p class="text-xs text-slate-500">The "Funds Received by Payment Method" chart is hidden. Turn it on in Settings.</p>'}
     </div>
   </section>
   <div id="f-body"><div class="p-8 text-center text-sm text-slate-500">Loading…</div></div>`;
@@ -2677,7 +2773,7 @@ function loadFinance() {
     showErr(e);
     if (!current()) return;
     $('#f-body').innerHTML = `<div class="p-8 text-center text-sm text-rose-600">${h(e.message)}</div>`;
-    if (!S.fin) {
+    if (!S.fin && $('#funds-content')) {
       fundsChartObserver?.disconnect();
       fundsChartObserver = null;
       $('#funds-content').innerHTML = '<p class="py-5 text-center text-sm text-rose-700">Payment totals could not be loaded.</p>';
@@ -2773,6 +2869,7 @@ function renderFundsPaymentChart(summary) {
   fundsChartObserver?.disconnect();
   fundsChartObserver = null;
   const box = $('#funds-content'), exportButton = $('#funds-export');
+  if (!box) return;                                                           // chart turned off in Settings
   const methods = summary.fundsByMethod || [], hidden = S.finHiddenMethods;
   const dateLabel = financeDateLabel(summary);
   exportButton.disabled = true;
@@ -2881,7 +2978,7 @@ function renderFinance() {
   <section class="mt-5" aria-labelledby="expenses-profit-assets">
     <h2 class="mb-2 text-base font-semibold" id="expenses-profit-assets">Expenses, Profit &amp; Inventory Value</h2>
     <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-      ${statCard('Total Expenses', money(s.totalExpenses), 'rose', `${money(s.recordedExpenses)} recorded expenses + <button class="font-semibold underline" data-fgo="shipping">${money(s.shippingBilled)} shipping</button>`)}
+      ${statCard('Total Expenses', money(s.totalExpenses), 'rose', `${money(s.recordedExpenses)} recorded expenses + <button class="font-semibold underline" data-fgo="shipping">${money(s.shippingBilled)} shipping</button>${num(s.refunds) ? ` + <button class="font-semibold underline" data-fgo="refunded" title="${h((f.refundsByType || []).filter(r => r.count).map(r => `${r.type}: ${r.count} · ${money(r.amount)}`).join(' | '))}">${money(s.refunds)} refunds</button>` : ''}`)}
       ${statCard('Net Income', money(s.netIncome), s.netIncome < 0 ? 'rose' : 'green', `Payments less ${money(s.totalExpenses)} in expenses and ${money(s.orderDiscounts)} in discounts`)}
       ${statCard('Total Asset', money(s.totalAsset), 'teal', 'Current active stock at each SKU’s selling price')}
     </div>
@@ -2916,6 +3013,7 @@ function renderFinance() {
   $$('[data-ft]', box).forEach(b => b.onclick = () => { S.finType = b.dataset.ft; renderFinance(); });
   $$('[data-fgo]', box).forEach(b => b.onclick = () => {
     if (b.dataset.fgo === 'shipping') return openOrdersTile('shipping', S.finRange.from, S.finRange.to);
+    if (b.dataset.fgo === 'refunded') return openOrdersTile('Refunded', '', '');
     openOrdersTile(b.dataset.fgo === 'refunds' ? 'waitingRefund' : 'overdue', '', '');
   });
   $$('[data-fe]', box).forEach(b => b.onclick = () => expenseEditor(S.fin.entries.find(e => e.entryId === b.dataset.fe)));
@@ -3035,6 +3133,8 @@ function viewSettings(v) {
         <div><label class="label" for="s-low-stock">Low Stock Alert Threshold</label>
           <input id="s-low-stock" data-s="lowStockThreshold" type="number" min="0" step="1" class="input" value="${lowStockThreshold()}"></div>
         <p class="self-end pb-2 text-xs text-slate-500">Inventory and the Orders dashboard flag each SKU at or below this quantity. Set 0 for sold-out alerts only.</p>
+        <div class="sm:col-span-2 rounded-lg border border-slate-200 p-3">${toggleHTML('s-funds-chart', S.settings.showFundsChart === 'Yes', 'Show "Funds Received by Payment Method" in Finances', 'The chart of money received per payment method (GCash, Cash, Bank…). Hidden unless you turn it on.')
+          .replace('id="s-funds-chart"', 'id="s-funds-chart" data-s="showFundsChart"')}</div>
         <div class="sm:col-span-2 flex justify-end"><button type="submit" class="btn btn-primary" data-busy="Saving…" data-w>Save settings</button></div>
       </form></div>`}
     ${Session.imp ? '<div class="card p-4 text-sm text-slate-600"><div class="card-t mb-1">Change PIN</div>Not available in admin view. If the store needs a new PIN, use Reset PIN in the Admin dashboard.</div>' : `<div class="card"><div class="card-h"><span class="card-t">Change PIN</span></div>
@@ -3063,7 +3163,7 @@ function viewSettings(v) {
   const sf = $('#s-form', v);
   if (sf) sf.onsubmit = e => {
     e.preventDefault();
-    const d = {}; $$('[data-s]', sf).forEach(i => { d[i.dataset.s] = i.value.trim(); });
+    const d = {}; $$('[data-s]', sf).forEach(i => { d[i.dataset.s] = i.type === 'checkbox' ? (i.checked ? 'Yes' : 'No') : i.value.trim(); });
     busy($('button[type="submit"]', sf), Api.authed('saveStoreSettings', d).then(s => {
       S.settings = s;
       $('#shell-name').textContent = s.storeName || Session.user.businessName;
