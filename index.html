@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#0b4a5c">
 <link rel="icon" type="image/svg+xml" href="brand/mybizz-icon.svg">
 <title>MyBizz IMS</title>
@@ -11,6 +11,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <script src="https://cdn.tailwindcss.com"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
 <script>
   tailwind.config = {
     theme: {
@@ -79,6 +80,24 @@
   @media (prefers-reduced-motion: reduce) { .spin { animation: none !important; } }
   .spin { width: 14px; height: 14px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: sp .7s linear infinite; display: inline-block; }
   @keyframes sp { to { transform: rotate(360deg); } }
+  #app, #view, .card, .m-body, .m-foot { min-width: 0; }
+  .overflow-x-auto { max-width: 100%; overscroll-behavior-x: contain; }
+  .modal-overlay { inset: auto 0 auto; top: var(--modal-top, 0px); height: var(--modal-height, 100dvh); }
+  .modal-panel { max-height: 100%; min-width: 0; }
+  .invoice-capture { position: fixed; top: 0; left: -12000px; width: max-content; background: white; }
+  @media (max-width: 639px) {
+    #view { padding-left: max(.75rem, env(safe-area-inset-left)); padding-right: max(.75rem, env(safe-area-inset-right)); }
+    input.input, textarea.input, select.input { min-width: 0; font-size: 16px; }
+    input.input::-webkit-date-and-time-value { text-align: left; }
+    .modal-overlay { padding: .5rem max(.5rem, env(safe-area-inset-right)) max(.5rem, env(safe-area-inset-bottom)) max(.5rem, env(safe-area-inset-left)); }
+    .modal-panel { border-radius: 1rem; }
+    .m-foot { padding: .65rem .75rem; }
+    .m-foot > .btn { flex: 1 1 8rem; margin: 0; white-space: normal; }
+    .m-title { min-width: 0; overflow-wrap: anywhere; }
+    .m-x { flex: none; }
+    .card .btn { min-width: 0; white-space: normal; }
+    .mobile-nav .nav-btn { flex: 1 1 0; min-width: 0; padding: .5rem .2rem; font-size: .75rem; white-space: normal; }
+  }
 
   /* ---------- invoice (plain CSS so print output does not depend on Tailwind) ---------- */
   .inv { color: #111; background: #fff; font-family: 'Inter', Arial, sans-serif; }
@@ -201,7 +220,7 @@ const Api = (() => {
         if (--pending === 0) setTimeout(() => { if (pending === 0) showLoading(false); }, 0);
       });
   }
-  const WRITES = new Set(['saveProduct', 'deleteProduct', 'uploadProductImage', 'adjustStock', 'createOrder', 'addPayment', 'cancelOrder',
+  const WRITES = new Set(['saveProduct', 'deleteProduct', 'uploadProductImage', 'adjustStock', 'createOrder', 'addPayment', 'extendPayment', 'modifyPayment', 'cancelOrder',
     'saveExpense', 'deleteFinanceEntry', 'saveStoreSettings', 'saveStoreLogo', 'editOrder', 'deleteOrder', 'updateFulfillment']);
   function authed(fn, ...args) {
     if (WRITES.has(fn) && S.sub && S.sub.locked) { openRenewal(); return Promise.reject(err('Your subscription has ended, so your store is read-only. Renew your plan to make changes.', 'SUBSCRIPTION_EXPIRED')); }
@@ -265,6 +284,24 @@ const money = v => cur() + num(v).toLocaleString('en-US', { minimumFractionDigit
 const pad = n => String(n).padStart(2, '0');
 const ymd = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
 const todayStr = () => ymd(new Date());
+function businessNow() {
+  const options = { timeZone: S.publicCfg?.timeZone || 'Asia/Manila', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' };
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en', options).formatToParts(new Date()).map(p => [p.type, p.value]));
+  return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`;
+}
+const businessToday = () => businessNow().slice(0, 10);
+function orderDateInput(order) {
+  const value = String(order.orderDate || '');
+  if (!/^\d{4}-\d{2}-\d{2}/.test(value)) return '';
+  const time = /[ T](\d{2}:\d{2})/.exec(value) || /[ T](\d{2}:\d{2})/.exec(order.createdAt || '');
+  return `${value.slice(0, 10)}T${time ? time[1] : '00:00'}`;
+}
+function fmtOrderDate(order) {
+  const existing = String(order.orderDate || '');
+  if (!existing) return '—';
+  const time = /[ T](\d{2}:\d{2})/.exec(existing) || /[ T](\d{2}:\d{2})/.exec(order.createdAt || '');
+  return fmtDate(existing) + (time ? ` · ${time[1]}` : '');
+}
 const addDays = (s, n) => { const [y, m, d] = s.split('-').map(Number); return ymd(new Date(y, m - 1, d + n)); };
 function fmtDate(s) {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(s || ''));
@@ -295,18 +332,28 @@ function busy(btn, promise) {
 /* ---------- modals (stackable) ---------- */
 const modalStack = [];
 let restoreModalScroll = false;
+function syncModalViewport() {
+  const viewport = window.visualViewport;
+  const root = document.documentElement;
+  if (!viewport || !root) return;
+  root.style.setProperty('--modal-height', viewport.height + 'px');
+  root.style.setProperty('--modal-top', viewport.offsetTop + 'px');
+}
+window.visualViewport?.addEventListener('resize', syncModalViewport);
+window.visualViewport?.addEventListener('scroll', syncModalViewport);
 function openModal({ title, body = '', footer = '', size = 'md', onClose, beforeClose } = {}) {
   const previousFocus = document.activeElement;
   const widths = { sm: 'max-w-sm', md: 'max-w-lg', lg: 'max-w-3xl', xl: 'max-w-5xl', order: 'max-w-7xl' };
   const wrap = document.createElement('div');
-  wrap.className = 'fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-slate-900/50 p-0 sm:p-4';
-  wrap.innerHTML = `<div class="flex max-h-[96dvh] w-full ${widths[size] || widths.md} flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl bg-white shadow-2xl" role="dialog" aria-modal="true" aria-label="${h(title || 'Dialog')}">
-      <div class="flex items-center justify-between gap-3 border-b border-slate-100 px-5 py-3.5">
+  syncModalViewport();
+  wrap.className = 'modal-overlay fixed z-[60] flex items-end sm:items-center justify-center bg-slate-900/50 sm:p-4';
+  wrap.innerHTML = `<div class="modal-panel flex w-full ${widths[size] || widths.md} flex-col overflow-hidden rounded-2xl bg-white shadow-2xl" role="dialog" aria-modal="true" aria-label="${h(title || 'Dialog')}">
+      <div class="flex shrink-0 items-center justify-between gap-3 border-b border-slate-100 px-4 py-3 sm:px-5">
         <h2 class="m-title text-base font-semibold text-ink">${h(title || '')}</h2>
         <button class="m-x btn btn-ghost btn-sm" aria-label="Close">✕</button>
       </div>
       <div class="m-body min-h-0 overscroll-contain overflow-y-auto px-4 py-4 sm:px-5">${body}</div>
-      <div class="m-foot ${footer ? '' : 'hidden'} flex flex-wrap items-center justify-end gap-2 border-t border-slate-100 bg-slate-50 px-5 py-3">${footer}</div>
+      <div class="m-foot ${footer ? '' : 'hidden'} flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-slate-100 bg-slate-50 px-5 py-3">${footer}</div>
     </div>`;
   const m = {
     el: wrap, body: $('.m-body', wrap), foot: $('.m-foot', wrap),
@@ -327,8 +374,8 @@ function openModal({ title, body = '', footer = '', size = 'md', onClose, before
       if (onClose) onClose();
       if (wasTop) {
         const next = modalStack[modalStack.length - 1];
-        if (previousFocus && previousFocus.isConnected && (!next || next.el.contains(previousFocus))) previousFocus.focus();
-        else if (next) $('.m-x', next.el).focus();
+        if (previousFocus && previousFocus.isConnected && (!next || next.el.contains(previousFocus))) previousFocus.focus({ preventScroll: true });
+        else if (next) $('.m-x', next.el).focus({ preventScroll: true });
       }
     }
   };
@@ -338,7 +385,7 @@ function openModal({ title, body = '', footer = '', size = 'md', onClose, before
   if (!modalStack.length) restoreModalScroll = !document.body.classList.contains('overflow-hidden');
   document.body.classList.add('overflow-hidden');
   modalStack.push(m);
-  $('.m-x', wrap).focus();
+  $('.m-x', wrap).focus({ preventScroll: true });
   return m;
 }
 function closeAllModals() { while (modalStack.length) modalStack[modalStack.length - 1].close(); }
@@ -393,10 +440,13 @@ const PRODUCT_PLACEHOLDER = 'data:image/svg+xml,' + encodeURIComponent(`<svg xml
   <path d="M53 60h54l9 51a9 9 0 0 1-9 10H53a9 9 0 0 1-9-10Z" fill="#e3d3ff" stroke="#674397" stroke-width="3.5" stroke-linejoin="round"/>
   <path d="M66 67V54a14 14 0 0 1 28 0v13M80 81v21M69 91.5h22" fill="none" stroke="#674397" stroke-width="3.5" stroke-linecap="round"/>
 </svg>`);
-function thumb(url, size = 'h-12 w-12', lazy = true) {
-  return `<img src="${h(url || PRODUCT_PLACEHOLDER)}" alt="" ${lazy ? 'loading="lazy"' : ''} referrerpolicy="no-referrer"
-    class="${size} shrink-0 rounded-lg object-contain bg-slate-100"${url ? ` data-fallback="${h(PRODUCT_PLACEHOLDER)}" onerror="this.onerror=null;this.src=this.dataset.fallback"` : ''}>`;
+function thumb(url, size = 'h-12 w-12', lazy = true, parentUrl = '') {
+  const source = url || parentUrl;
+  return `<img src="${h(source || PRODUCT_PLACEHOLDER)}" alt="" ${lazy ? 'loading="lazy"' : ''} referrerpolicy="no-referrer"
+    class="${size} shrink-0 rounded-lg object-contain bg-slate-100"${source ? ` data-parent-photo="${h(url && parentUrl !== url ? parentUrl : '')}" data-fallback="${h(PRODUCT_PLACEHOLDER)}"
+      onerror="if(this.dataset.parentPhoto){const src=this.dataset.parentPhoto;this.dataset.parentPhoto='';this.src=src}else{this.onerror=null;this.src=this.dataset.fallback}"` : ''}>`;
 }
+const variantThumb = (product, size) => thumb(product?.variantImageUrl, size, true, product?.imageUrl);
 function payBadge(o) {
   if (o.orderStatus === 'Cancelled') return '<span class="badge bg-slate-100 text-slate-600">Cancelled</span>';
   const t = { Paid: 'bg-emerald-100 text-emerald-800', Partial: 'bg-amber-100 text-amber-800', Unpaid: 'bg-rose-100 text-rose-700' }[o.paymentStatus] || 'bg-slate-100 text-slate-600';
@@ -558,7 +608,7 @@ function renderShell() {
         <span id="sub-chip" class="hidden ml-auto" role="button" tabindex="0" title="Your subscription"></span>
         <button class="btn btn-ghost btn-sm ${isAdmin ? 'ml-auto' : ''}" id="logout">${Session.imp ? 'Exit store' : 'Log out'}</button>
       </div>
-      <nav class="flex gap-1 overflow-x-auto px-3 pb-2 md:hidden">${nav}</nav>
+      <nav class="mobile-nav flex gap-1 overflow-x-auto px-3 pb-2 md:hidden">${nav}</nav>
     </header>
     <div id="sub-banner"></div>
     <main id="view" class="mx-auto max-w-7xl p-4 pb-16"></main>
@@ -708,13 +758,14 @@ function exitImpersonation(msg) {
  * ===================================================================== */
 function draftKey() { return 'mybizz_draft_' + (Session.user && Session.user.userId); }
 function newDraft() {
-  return { miner: { name: '', phone: '', email: '', address: '' }, items: [], discount: '', shippingFee: '', payType: 'unpaid', payAmount: '', payMethod: '', orderDate: todayStr(), notes: '', invoiceRemarks: S.settings.invoiceRemarksDefault || '' };
+  return { miner: { name: '', phone: '', email: '', address: '' }, items: [], discount: '', shippingFee: '', payType: 'unpaid', payAmount: '', payMethod: '', orderDate: businessNow(), notes: '', invoiceRemarks: S.settings.invoiceRemarksDefault || '' };
 }
 function loadDraft() {
   if (S.draft) return S.draft;
   try {
     const saved = JSON.parse(LS.get(draftKey()) || 'null');
     S.draft = Object.assign(newDraft(), saved || {});
+    if (/^\d{4}-\d{2}-\d{2}$/.test(S.draft.orderDate)) S.draft.orderDate += businessNow().slice(10);
     if (saved && saved.notes && !Object.hasOwn(saved, 'invoiceRemarks')) S.draft.invoiceRemarks = saved.notes;
   } catch (e) { S.draft = newDraft(); }
   return S.draft;
@@ -772,8 +823,8 @@ function viewOrder(v, modal, resetBaseline) {
           </div>
           <div><label class="label" for="m-addr">Shipping address</label><textarea id="m-addr" class="input" data-m="address" rows="2" maxlength="500" placeholder="House no., street, barangay, city, province">${h(d.miner.address)}</textarea></div>
           <div class="grid grid-cols-2 gap-3">
-            <div><label class="label" for="o-date">Order date</label><input id="o-date" class="input" type="date" value="${h(d.orderDate || todayStr())}"></div>
-            <div><label class="label" for="o-notes">Internal notes</label><input id="o-notes" class="input" maxlength="1000" value="${h(d.notes)}" placeholder="Optional"></div>
+            <div class="col-span-2 sm:col-span-1"><label class="label" for="o-date">Order date &amp; time</label><input id="o-date" class="input" type="datetime-local" value="${h(orderDateInput(d) || businessNow())}"></div>
+            <div class="col-span-2 sm:col-span-1"><label class="label" for="o-notes">Internal notes</label><input id="o-notes" class="input" maxlength="1000" value="${h(d.notes)}" placeholder="Optional"></div>
           </div>
           <div><label class="label" for="o-remarks">Invoice remarks</label><textarea id="o-remarks" class="input" maxlength="1000" rows="2">${h(d.invoiceRemarks)}</textarea></div>
         </div>
@@ -907,7 +958,7 @@ function renderPickList() {
   }
   box.innerHTML = shown.slice(0, 80).map(p => `
     <button data-add="${h(p.sku)}" class="flex w-full items-center gap-3 rounded-lg border border-slate-200 bg-white p-2 text-left hover:border-brand-500 hover:bg-brand-50/50">
-      ${thumb(p.imageUrl, 'h-11 w-11')}
+      ${variantThumb(p, 'h-11 w-11')}
       <span class="min-w-0 flex-1">
         <span class="block truncate text-sm font-semibold">${h(p.name)}</span>
         <span class="block truncate text-xs text-slate-500">${h(variantName(p) || 'No variation')} · ${h(p.sku)}</span>
@@ -946,7 +997,7 @@ function renderCart() {
     const p = productBySku(it.sku), max = p && p.status === 'Active' ? p.stock : 0;
     return `<div class="px-4 py-3" data-row="${i}">
       <div class="flex items-center gap-3">
-        ${thumb(p && p.imageUrl, 'h-10 w-10')}
+        ${variantThumb(p, 'h-10 w-10')}
         <div class="min-w-0 flex-1">
           <div class="truncate text-sm font-semibold">${h(p ? p.name : it.sku)}</div>
           <div class="text-xs text-slate-500">${h(p ? (variantName(p) || 'No variation') : it.sku)} · <span aria-live="polite" data-stock-left="${i}">${orderStockPreview(max, it.qty)}</span></div>
@@ -1031,9 +1082,13 @@ function drawInvoicePreview(id, bundle) {
   const box = document.getElementById(id); if (!box) return;
   const fmt = previewFmt();
   $$('[data-pfmt]', box.closest('.card') || document).forEach(b => b.classList.toggle('active', b.dataset.pfmt === fmt));
-  box.style.zoom = 1;
   box.innerHTML = invoiceHTML(bundle, fmt);
-  const room = box.parentElement.clientWidth - 24, w = box.scrollWidth;
+  fitInvoicePreview(box);
+}
+function fitInvoicePreview(box) {
+  box.style.zoom = 1;
+  const container = box.parentElement, style = getComputedStyle(container);
+  const room = container.clientWidth - parseFloat(style.paddingLeft || 0) - parseFloat(style.paddingRight || 0), w = box.scrollWidth;
   box.style.zoom = w > room && room > 0 ? (room / w).toFixed(3) : 1;
 }
 function bindInvoicePreview(root, id, redraw) {
@@ -1046,7 +1101,7 @@ function draftBundle() {
   const items = d.items.map(it => { const p = productBySku(it.sku); return { productName: p ? p.name : it.sku, variation: p ? p.variation : '', sku: it.sku,
     qty: num(it.qty), unitPrice: num(it.unitPrice), lineTotal: round2(num(it.qty) * num(it.unitPrice)) }; });
   const status = t.total > 0 && t.paid >= t.total - 0.004 ? 'Paid' : t.paid > 0 ? 'Partial' : 'Unpaid';
-  return { order: { invoiceNo: 'NEW (not saved)', orderId: 'not saved yet', orderDate: d.orderDate || todayStr(), minerName: d.miner.name || 'Miner name',
+  return { order: { invoiceNo: 'NEW (not saved)', orderId: 'not saved yet', orderDate: d.orderDate || businessNow(), minerName: d.miner.name || 'Miner name',
     phone: d.miner.phone, email: d.miner.email, address: d.miner.address, subtotal: t.subtotal, discount: t.discount, shippingFee: Math.max(0, num(d.shippingFee)),
     total: t.total, amountPaid: t.paid, balance: t.balance, paymentStatus: status, paymentMethod: d.payType !== 'unpaid' ? d.payMethod : '', orderStatus: 'Active', fulfillmentStatus: 'Order Placed', invoiceRemarks: d.invoiceRemarks, remarksSet: 'Yes' },
     items, payments: [] };
@@ -1060,16 +1115,20 @@ function renderDraftPreview() {
 
 /* ---------- overdue unpaid / part-paid orders ---------- */
 const overdueLimit = () => { const v = String((S.settings && S.settings.overdueDays) ?? ''); return v === '' ? 7 : Math.max(0, Math.floor(num(v))); };
+function orderDueDate(order) {
+  if (order.paymentDueDate) return order.paymentDueDate;
+  const created = /^\d{4}-\d{2}-\d{2}/.exec(String(order.createdAt || order.orderDate || ''));
+  return created && overdueLimit() ? addDays(created[0], overdueLimit()) : '';
+}
 function daysSince(dateStr) {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(dateStr || '')); if (!m) return 0;
-  const t = todayStr().split('-').map(Number);
+  const t = businessToday().split('-').map(Number);
   return Math.round((Date.UTC(t[0], t[1] - 1, t[2]) - Date.UTC(+m[1], +m[2] - 1, +m[3])) / 86400000);
 }
 function overdueAge(o) {
   const lim = overdueLimit();
   if (!lim || o.orderStatus === 'Cancelled' || o.paymentStatus === 'Paid' || !(num(o.balance) > 0)) return 0;
-  const age = daysSince(o.createdAt || o.orderDate);
-  return age > lim ? age : 0;
+  return Math.max(0, daysSince(orderDueDate(o)));
 }
 /** The alert at the top of New order: overdue orders across all dates. */
 function loadOverdueAlert() {
@@ -1077,7 +1136,7 @@ function loadOverdueAlert() {
     const box = $('#o-alert'); if (!box) return;
     if (!r || !r.days || !r.count) { box.innerHTML = ''; return; }
     box.innerHTML = `<div class="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
-      <span class="flex-1"><b>${plural(r.count, 'order')}</b> still ${r.count === 1 ? 'has' : 'have'} a balance after more than ${plural(r.days, 'day')}: ${money(r.balance)} to collect (${r.unpaid} unpaid, ${r.partial} partly paid).</span>
+      <span class="min-w-0 flex-1"><b>${plural(r.count, 'overdue order')}</b> · ${money(r.balance)} to collect (${r.unpaid} unpaid, ${r.partial} partly paid).</span>
       <button class="btn btn-sm bg-white text-rose-700 ring-1 ring-rose-200 hover:bg-rose-100" id="o-alert-go">View overdue orders</button></div>`;
     $('#o-alert-go', box).onclick = () => openOrdersTile('overdue', '', '');
   }).catch(() => {});
@@ -1092,6 +1151,7 @@ function openOrdersTile(tile, from, to) {
  * INVOICE (print modal: 80 mm thermal or A4)
  * ===================================================================== */
 const invoiceRemarksOf = o => o.remarksSet === 'Yes' ? o.invoiceRemarks || '' : o.invoiceRemarks || o.notes || '';
+const isActivePayment = p => p.type === 'Income' && p.paymentState !== 'Voided';
 
 function loadInvoiceLogo() {
   const id = S.settings.logoFileId, token = Session.token;
@@ -1126,15 +1186,17 @@ function invoiceHTML(b, fmt) {
     ? `<div class="inv-tracking">Courier: ${h(o.courier)}<br>Tracking number: ${h(o.trackingNumber)}</div>` : '';
   const status = o.orderStatus === 'Cancelled' ? 'CANCELLED' : (o.paymentStatus || 'Unpaid').toUpperCase();
   const cls = o.orderStatus === 'Cancelled' ? 'cancelled' : (o.paymentStatus || 'unpaid').toLowerCase();
-  const lastPay = (b.payments || []).filter(p => p.type === 'Income').slice(-1)[0];
-  const method = o.paymentMethod || (lastPay && lastPay.method) || '';
+  const payments = (b.payments || []).filter(isActivePayment);
+  const lastPay = payments.slice(-1)[0];
+  const method = o.paymentMethod || (o.amountPaid > 0 && lastPay && lastPay.method) || '';
+  const due = o.paymentDueDate && o.balance > 0 && o.orderStatus !== 'Cancelled' ? `<div class="inv-remarks">Payment due ${fmtDate(o.paymentDueDate)}</div>` : '';
   if (fmt === 'thermal') {
     return `<div class="inv inv-thermal">
       ${invoiceLogoHTML()}
       <h1>${h(st.storeName || CONFIG.APP_NAME)}</h1>
       <div class="c mut">${h(st.storeAddress || '')}${st.storeAddress && st.storePhone ? '<br>' : ''}${h(st.storePhone || '')}</div>
       <div class="hr"></div>
-      <table><tr><td>Invoice</td><td class="r b">${h(o.invoiceNo)}</td></tr><tr><td>Date</td><td class="r">${fmtDate(o.orderDate)}</td></tr></table>
+      <table><tr><td>Invoice</td><td class="r b">${h(o.invoiceNo)}</td></tr><tr><td>Date</td><td class="r">${fmtOrderDate(o)}</td></tr></table>
       <div class="hr"></div>
       <div class="b">${h(o.minerName)}</div>
       ${o.phone ? `<div>${h(o.phone)}</div>` : ''}${o.email ? `<div>${h(o.email)}</div>` : ''}${o.address ? `<div>${h(o.address)}</div>` : ''}
@@ -1152,6 +1214,7 @@ function invoiceHTML(b, fmt) {
         <tr class="big"><td>BALANCE</td><td class="r">${money(o.balance)}</td></tr>
       </table>
       <div class="stamp">${h(status)}</div>
+      ${due}
       ${remarks ? `<div class="inv-remarks mut">${h(remarks)}</div>` : ''}
       <div class="hr"></div>
       <div class="c">${h(st.invoiceFooter || 'Thank you!')}</div><div class="c mut" style="margin-top:4px;font-size:9px">Powered by ${h(CONFIG.APP_NAME)}</div>
@@ -1168,7 +1231,7 @@ function invoiceHTML(b, fmt) {
       <div>
         <div class="ttl">INVOICE</div>
         <table style="width:auto;margin-left:auto"><tr><td class="mut" style="padding-right:12px">Invoice no.</td><td class="b r">${h(o.invoiceNo)}</td></tr>
-          <tr><td class="mut" style="padding-right:12px">Order date</td><td class="r">${fmtDate(o.orderDate)}</td></tr>
+          <tr><td class="mut" style="padding-right:12px">Order date</td><td class="r">${fmtOrderDate(o)}</td></tr>
           <tr><td class="mut" style="padding-right:12px">Order ID</td><td class="r">${h(o.orderId)}</td></tr></table>
       </div>
     </div>
@@ -1191,8 +1254,9 @@ function invoiceHTML(b, fmt) {
       <tr><td class="mut">Amount paid</td><td class="r">${money(o.amountPaid)}</td></tr>
       <tr><td class="b">Balance due</td><td class="r b">${money(o.balance)}</td></tr>
     </table>
-    ${(b.payments || []).filter(p => p.type === 'Income').length ? `<div style="margin-top:16px"><div class="b" style="font-size:11px;text-transform:uppercase;letter-spacing:1px;color:#0f9aa8">Payments received</div>
-      ${(b.payments || []).filter(p => p.type === 'Income').map(p => `<div class="mut">${fmtDate(p.date)} · ${h(p.category)} · ${h(p.method)} · ${money(p.amount)}</div>`).join('')}</div>` : ''}
+    ${payments.length ? `<div style="margin-top:16px"><div class="b" style="font-size:11px;text-transform:uppercase;letter-spacing:1px;color:#0f9aa8">Payments received</div>
+      ${payments.map(p => `<div class="mut">${fmtDate(p.date)} · ${h(p.category)} · ${h(p.method)} · ${money(p.amount)}</div>`).join('')}</div>` : ''}
+    ${due}
     ${tracking}
     ${remarks ? `<div class="inv-remarks mut">${h(remarks)}</div>` : ''}
     <div class="foot">${h(st.invoiceFooter || 'Thank you for your order!')}<div style="margin-top:6px;font-size:10px;color:#94a3b8">Powered by ${h(CONFIG.APP_NAME)}</div></div>
@@ -1203,12 +1267,43 @@ function openInvoice(bundle) {
   const m = openModal({ title: 'Invoice ' + bundle.order.invoiceNo, size: 'lg',
     body: `<div class="mb-3 flex rounded-lg bg-slate-100 p-1 sm:w-80"><button class="seg" data-fmt="thermal">Thermal 80 mm</button><button class="seg" data-fmt="a4">A4</button></div>
            <div class="overflow-auto rounded-lg bg-slate-200 p-4"><div id="inv-prev" class="mx-auto w-max bg-white shadow"></div></div>`,
-    footer: `<button class="btn btn-secondary" data-close>Close</button><button class="btn btn-primary" data-print>Print</button>` });
-  const draw = () => { $$('[data-fmt]', m.el).forEach(b => b.classList.toggle('active', b.dataset.fmt === fmt)); $('#inv-prev', m.el).innerHTML = invoiceHTML(bundle, fmt); };
+    footer: `<button class="btn btn-secondary" data-close>Close</button><button class="btn btn-secondary" data-png data-busy="Rendering…">Download PNG</button><button class="btn btn-primary" data-print>Print</button>`,
+    onClose: () => window.removeEventListener('resize', resizePreview) });
+  const preview = $('#inv-prev', m.el);
+  const resizePreview = () => fitInvoicePreview(preview);
+  const draw = () => { $$('[data-fmt]', m.el).forEach(b => b.classList.toggle('active', b.dataset.fmt === fmt)); preview.innerHTML = invoiceHTML(bundle, fmt); resizePreview(); };
+  window.addEventListener('resize', resizePreview);
   $$('[data-fmt]', m.el).forEach(b => b.onclick = () => { fmt = b.dataset.fmt; LS.set('mybizz_inv_fmt', fmt); draw(); });
   $('[data-close]', m.el).onclick = () => m.close();
   $('[data-print]', m.el).onclick = e => busy(e.currentTarget, printSavedInvoice(bundle, fmt)).catch(showErr);
+  $('[data-png]', m.el).onclick = e => busy(e.currentTarget, downloadInvoicePng(bundle, fmt)).catch(showErr);
   draw();
+}
+async function downloadInvoicePng(bundle, fmt) {
+  if (typeof window.html2canvas !== 'function') throw new Error('PNG export could not load. Check your connection and refresh the page.');
+  await Promise.race([loadInvoiceLogo(), new Promise(resolve => setTimeout(resolve, 2500))]);
+  const capture = document.createElement('div');
+  capture.className = 'invoice-capture';
+  capture.setAttribute('aria-hidden', 'true');
+  capture.innerHTML = invoiceHTML(bundle, fmt);
+  document.body.appendChild(capture);
+  try {
+    const art = capture.firstElementChild;
+    const ready = [document.fonts?.ready, ...$$('img[src]', art).map(img => img.decode())];
+    await Promise.race([Promise.allSettled(ready), new Promise(resolve => setTimeout(resolve, 2500))]);
+    const width = Math.ceil(art.scrollWidth), height = Math.ceil(art.scrollHeight);
+    const scale = Math.min(3, 8192 / Math.max(width, height), Math.sqrt(12000000 / (width * height)));
+    const canvas = await window.html2canvas(art, { backgroundColor: '#ffffff', useCORS: true, logging: false, imageTimeout: 4000, width, height, scale });
+    const png = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+    if (!png) throw new Error('The invoice could not be exported as PNG.');
+    const link = document.createElement('a'), url = URL.createObjectURL(png);
+    link.href = url;
+    link.download = (String(bundle.order.invoiceNo || 'invoice').replace(/[^a-z0-9_-]+/gi, '-') || 'invoice') + '.png';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  } finally { capture.remove(); }
 }
 async function printSavedInvoice(bundle, fmt) {
   await Promise.race([loadInvoiceLogo(), new Promise(resolve => setTimeout(resolve, 1500))]);
@@ -1264,7 +1359,7 @@ function viewOrders(v) {
     <form id="of" class="grid grid-cols-2 gap-3 md:grid-cols-4 md:items-end">
       <div><label class="label" for="of-from">From</label><input id="of-from" type="date" class="input" value="${h(f.from)}"></div>
       <div><label class="label" for="of-to">To</label><input id="of-to" type="date" class="input" value="${h(f.to)}"></div>
-      <div><label class="label" for="of-q">Search</label><input id="of-q" class="input" type="search" value="${h(f.q)}" placeholder="Miner, invoice, phone"></div>
+      <div class="col-span-2 md:col-span-1"><label class="label" for="of-q">Search</label><input id="of-q" class="input" type="search" value="${h(f.q)}" placeholder="Miner, invoice, phone"></div>
       <div class="col-span-2 flex gap-2 md:col-span-1"><button type="button" class="btn btn-primary flex-1" data-busy="Loading…">Show orders</button><button type="button" class="btn btn-secondary" id="of-all" title="Every order, any date">All dates</button></div>
     </form>
   </div>
@@ -1297,7 +1392,6 @@ function renderOrderTiles(all) {
   const f = S.ordersFilter;
   box.innerHTML = ORDER_TILES.filter(t => t[0] !== 'overdue' || overdueLimit() > 0).map(([k, label, test, amt, tone]) => {
     const list = all.filter(test), sum = list.reduce((s, o) => s + num(o[amt]), 0), on = f.tile === k;
-    if (k === 'overdue') label = `Overdue · ${overdueLimit()}+ days`;
     const sub = amt === 'balance' ? `${money(sum)} to collect` : money(sum);
     return `<button data-tile="${k}" data-tone="${tone}" class="card tile p-3 text-left transition" aria-pressed="${on}">
       <div class="text-xs font-semibold uppercase tracking-wide text-slate-600">${label}</div>
@@ -1337,18 +1431,38 @@ function renderOrderList() {
   if (shipping) return renderShippingList(box, rows);
   const active = rows.filter(o => o.orderStatus !== 'Cancelled'), base = tile[0] === 'Cancelled' ? rows : active;
   const sum = k => base.reduce((s, o) => s + num(o[k]), 0);
-  box.innerHTML = `<div class="overflow-x-auto"><table class="min-w-full divide-y divide-slate-100">
+  box.innerHTML = mobileOrderCards(rows) + `<div class="hidden overflow-x-auto sm:block"><table class="min-w-full divide-y divide-slate-100">
     <thead class="bg-slate-50"><tr><th class="th">Invoice</th><th class="th">Date</th><th class="th">Miner</th><th class="th text-right">Pcs</th><th class="th text-right">Total</th><th class="th text-right">Paid</th><th class="th text-right">Balance</th><th class="th">Payment</th><th class="th">Status</th></tr></thead>
     <tbody class="divide-y divide-slate-100">${rows.map(o => { const late = overdueAge(o); return `<tr class="cursor-pointer ${late ? 'bg-rose-50 hover:bg-rose-100/70' : 'hover:bg-brand-50/40'} ${o.orderStatus === 'Cancelled' ? 'opacity-60' : ''}" data-open="${h(o.orderId)}">
-      <td class="td font-semibold text-brand-700 ${late ? 'border-l-4 border-rose-500' : ''}"><button type="button" class="whitespace-nowrap hover:underline" data-order-details="${h(o.orderId)}">${h(o.invoiceNo)}</button></td><td class="td whitespace-nowrap">${fmtDate(o.orderDate)}</td>
+      <td class="td font-semibold text-brand-700 ${late ? 'border-l-4 border-rose-500' : ''}"><button type="button" class="whitespace-nowrap hover:underline" data-order-details="${h(o.orderId)}">${h(o.invoiceNo)}</button></td><td class="td whitespace-nowrap">${fmtOrderDate(o)}${o.paymentDueDate && o.balance > 0 && o.orderStatus !== 'Cancelled' ? `<div class="text-xs text-slate-600">Due ${fmtDate(o.paymentDueDate)}</div>` : ''}</td>
       <td class="td"><div class="font-medium">${h(o.minerName)}</div><div class="text-xs text-slate-500">${h(o.phone)}</div></td>
       <td class="td text-right">${o.itemCount}</td><td class="td text-right">${money(o.total)}</td><td class="td text-right">${money(o.amountPaid)}</td>
       <td class="td text-right font-semibold ${o.balance > 0 && o.orderStatus !== 'Cancelled' ? 'text-rose-700' : ''}">${money(o.balance)}</td>
-      <td class="td whitespace-nowrap">${payBadge(o)}${late ? ` <span class="badge bg-rose-600 text-white" title="Created ${late} days ago">Overdue · ${late} d</span>` : ''}
+      <td class="td whitespace-nowrap">${payBadge(o)}${late ? ` <span class="badge bg-rose-600 text-white" title="${plural(late, 'day')} past the due date">Overdue · ${late} d</span>` : ''}
         ${o.receiptUrl ? `<button type="button" class="mt-1 block text-xs font-semibold text-brand-700 hover:underline" data-order-receipt="${h(o.orderId)}" aria-label="Preview receipt for ${h(o.invoiceNo)}">Preview Receipt</button>` : ''}</td><td class="td">${fulfillmentControl(o)}</td></tr>`; }).join('')}</tbody>
     <tfoot class="bg-slate-50 text-sm font-semibold"><tr><td class="td" colspan="4">${tile[0] === 'Cancelled' ? plural(rows.length, 'cancelled order') : plural(active.length, tile[0] === 'all' ? 'active order' : tile[1].toLowerCase() + ' order')}</td>
       <td class="td text-right">${money(sum('total'))}</td><td class="td text-right">${money(sum('amountPaid'))}</td><td class="td text-right">${money(sum('balance'))}</td><td colspan="2"></td></tr></tfoot>
   </table></div>`;
+}
+function mobileOrderCards(rows, shipping = false) {
+  const cell = (label, amount) => `<div class="min-w-0 break-words"><dt class="text-xs text-slate-500">${label}</dt><dd class="font-semibold text-ink">${money(amount)}</dd></div>`;
+  return `<div class="divide-y divide-slate-100 sm:hidden">${rows.map(o => {
+    const late = overdueAge(o), paid = shipping ? shippingPaid(o) : o.amountPaid;
+    return `<div class="space-y-2 p-3 ${late ? 'bg-rose-50' : ''}">
+      <div class="flex flex-wrap items-start justify-between gap-2">
+        <div class="min-w-0"><button type="button" class="break-all text-left font-semibold text-brand-700" data-order-details="${h(o.orderId)}">${h(o.invoiceNo)}</button>
+          <div class="text-xs text-slate-500">${fmtOrderDate(o)}</div></div>
+        <div class="flex flex-wrap gap-1">${payBadge(o)}${late ? '<span class="badge bg-rose-600 text-white">Overdue</span>' : ''}</div>
+      </div>
+      <div class="break-words text-sm font-medium">${h(o.minerName)}</div>
+      ${o.paymentDueDate && o.balance > 0 && o.orderStatus !== 'Cancelled' ? `<div class="text-xs text-slate-600">Due ${fmtDate(o.paymentDueDate)}</div>` : ''}
+      <dl class="grid grid-cols-3 gap-2 text-sm">${shipping ? cell('Shipping fee', o.shippingFee) + cell('Collected', paid) + cell('Shipping due', num(o.shippingFee) - paid)
+        : cell('Total', o.total) + cell('Paid', paid) + cell('Balance', o.balance)}</dl>
+      ${shipping ? '' : `<div class="flex flex-wrap items-center justify-between gap-2">
+        ${fulfillmentControl(o)}
+        ${o.receiptUrl ? `<button type="button" class="btn btn-secondary btn-sm" data-order-receipt="${h(o.orderId)}">Preview receipt</button>` : ''}</div>`}
+    </div>`;
+  }).join('')}</div>`;
 }
 /** Shipping breakdown: every active order with a shipping fee, what was charged, paid and still owed. */
 function renderShippingList(box, rows) {
@@ -1357,10 +1471,11 @@ function renderShippingList(box, rows) {
   box.innerHTML = `<div class="flex flex-wrap gap-x-6 gap-y-1 border-b border-slate-100 bg-sky-50 px-4 py-3 text-sm text-sky-900">
       <span>Charged: <b>${money(charged)}</b></span><span>Already paid by miners: <b>${money(paid)}</b></span><span>Still to collect: <b>${money(charged - paid)}</b></span>
       <span class="text-xs text-sky-700">Shipping is not counted as income; it is money for the courier.</span></div>
-    <div class="overflow-x-auto"><table class="min-w-full divide-y divide-slate-100">
+    ${mobileOrderCards(rows, true)}
+    <div class="hidden overflow-x-auto sm:block"><table class="min-w-full divide-y divide-slate-100">
     <thead class="bg-slate-50"><tr><th class="th">Invoice</th><th class="th">Date</th><th class="th">Miner / address</th><th class="th text-right">Order total</th><th class="th text-right">Shipping fee</th><th class="th text-right">Shipping paid</th><th class="th text-right">Shipping due</th><th class="th">Status</th></tr></thead>
     <tbody class="divide-y divide-slate-100">${rows.map(o => { const sp = shippingPaid(o); return `<tr class="cursor-pointer hover:bg-sky-50/60" data-open="${h(o.orderId)}">
-      <td class="td font-semibold text-brand-700">${h(o.invoiceNo)}</td><td class="td whitespace-nowrap">${fmtDate(o.orderDate)}</td>
+      <td class="td font-semibold text-brand-700">${h(o.invoiceNo)}</td><td class="td whitespace-nowrap">${fmtOrderDate(o)}</td>
       <td class="td"><div class="font-medium">${h(o.minerName)}</div><div class="max-w-xs truncate text-xs text-slate-500" title="${h(o.address)}">${h(o.address || '')}</div></td>
       <td class="td text-right">${money(o.total)}</td><td class="td text-right font-semibold text-sky-700">${money(o.shippingFee)}</td>
       <td class="td text-right">${money(sp)}</td><td class="td text-right ${num(o.shippingFee) - sp > 0.004 ? 'font-semibold text-rose-700' : ''}">${money(num(o.shippingFee) - sp)}</td>
@@ -1398,7 +1513,7 @@ function changeFulfillment(o, status, select, onSaved) {
       </form>`,
     footer: '<button type="button" class="btn btn-secondary" data-close>Cancel</button><button class="btn btn-primary" form="tracking-form" data-save>Save tracking</button>' });
   $('[data-close]', m.el).onclick = () => m.close();
-  $('#tracking-courier', m.el).focus();
+  if (window.matchMedia?.('(min-width: 640px)').matches) $('#tracking-courier', m.el).focus({ preventScroll: true });
   $('#tracking-form', m.el).onsubmit = async e => {
     e.preventDefault();
     const fields = Object.fromEntries(new FormData(e.currentTarget));
@@ -1415,7 +1530,7 @@ function drawOrder(m, b) {
   const o = b.order, methods = list(S.settings.paymentMethods || 'Cash, GCash, Bank Transfer, COD, Other'), open = o.orderStatus !== 'Cancelled' && o.balance > 0;
   $('.m-title', m.el).textContent = `Order ${o.invoiceNo}`;
   m.body.innerHTML = `
-    <div class="mb-4 flex flex-wrap items-center gap-2">${payBadge(o)}<span class="text-sm text-slate-500">${fmtDate(o.orderDate)} · ${h(o.orderId)}</span>
+    <div class="mb-4 flex flex-wrap items-center gap-2">${payBadge(o)}<span class="break-all text-sm text-slate-500">${fmtOrderDate(o)} · ${h(o.orderId)}</span>
       ${o.receiptUrl ? '<button type="button" class="btn btn-secondary btn-sm ml-auto" data-receipt-preview>Preview Receipt</button>' : ''}</div>
     <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
       <div class="rounded-lg bg-slate-50 p-3 text-sm">
@@ -1436,10 +1551,15 @@ function drawOrder(m, b) {
       <thead class="bg-slate-50"><tr><th class="th">Item</th><th class="th text-right">Qty</th><th class="th text-right">Price</th><th class="th text-right">Amount</th></tr></thead>
       <tbody class="divide-y divide-slate-100">${b.items.map(i => `<tr><td class="td"><div class="font-medium">${h(i.productName)}</div><div class="text-xs text-slate-500">${h(i.variation || 'No variation')} · ${h(i.sku)}</div></td>
         <td class="td text-right">${i.qty}</td><td class="td text-right">${money(i.unitPrice)}</td><td class="td text-right">${money(i.lineTotal)}</td></tr>`).join('')}</tbody></table></div>
-    <div class="mt-4"><div class="label">Payments and refunds</div>
-      ${b.payments.length ? `<div class="divide-y divide-slate-100 rounded-lg border border-slate-200">${b.payments.map(p => `<div class="flex items-center justify-between gap-2 px-3 py-2 text-sm">
-        <span><span class="font-medium">${h(p.category)}</span> <span class="text-slate-500">· ${fmtDate(p.date)} · ${h(p.method)}</span></span>
-        <span class="font-semibold ${p.type === 'Expense' ? 'text-rose-700' : 'text-emerald-700'}">${p.type === 'Expense' ? '−' : ''}${money(p.amount)}</span></div>`).join('')}</div>`
+    <div class="mt-4"><div class="mb-2 flex flex-wrap items-center justify-between gap-2">
+      <span class="label mb-0">Payments and refunds</span>
+      ${open ? `<div class="flex flex-wrap items-center gap-2">${orderDueDate(o) ? `<span class="text-sm ${overdueAge(o) ? 'font-semibold text-rose-700' : 'text-slate-600'}">Due ${fmtDate(orderDueDate(o))}</span>` : ''}
+        <button type="button" class="btn btn-secondary btn-sm" data-extend-payment data-w>Extend payment</button></div>` : ''}</div>
+      ${b.payments.length ? `<div class="divide-y divide-slate-100 rounded-lg border border-slate-200">${b.payments.map((p, index) => `<div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
+        <span class="min-w-0 flex-1 basis-36"><span class="font-medium">${h(p.category)}</span> <span class="text-slate-500">· ${fmtDate(p.date)} · ${h(p.method)}</span>${p.paymentState === 'Voided' ? ' <span class="badge bg-slate-100 text-slate-700">Voided</span>' : ''}</span>
+        <span class="font-semibold ${p.paymentState === 'Voided' ? 'text-slate-500 line-through' : p.type === 'Expense' || p.amount < 0 ? 'text-rose-700' : 'text-emerald-700'}">${p.type === 'Expense' ? '−' : ''}${money(p.amount)}</span>
+        ${isActivePayment(p) && o.orderStatus !== 'Cancelled' ? `<div class="flex flex-wrap gap-1">${p.amount > 0 ? `<button type="button" class="btn btn-ghost btn-sm" data-edit-payment="${index}" data-w>Edit payment</button>` : ''}
+          <button type="button" class="btn btn-danger btn-sm" data-void-payment="${index}" data-w>${p.amount < 0 ? 'Void adjustment' : 'Void payment'}</button></div>` : ''}</div>`).join('')}</div>`
         : '<p class="text-sm text-slate-500">No payment yet.</p>'}
     </div>
     ${o.notes ? `<p class="mt-3 text-sm text-slate-600">Internal notes: ${h(o.notes)}</p>` : ''}
@@ -1453,7 +1573,7 @@ function drawOrder(m, b) {
       <div class="grid grid-cols-2 gap-3 md:grid-cols-4 md:items-end">
         <div><label class="label" for="p-amt">Amount</label><input id="p-amt" class="input" type="number" step="0.01" min="0.01" max="${o.balance}" value="${o.balance}"></div>
         <div><label class="label" for="p-meth">Method</label><select id="p-meth" class="input"><option value="">Choose…</option>${methods.map(x => `<option ${x === o.paymentMethod ? 'selected' : ''}>${h(x)}</option>`).join('')}</select></div>
-        <div><label class="label" for="p-date">Date</label><input id="p-date" class="input" type="date" value="${todayStr()}"></div>
+        <div><label class="label" for="p-date">Date</label><input id="p-date" class="input" type="date" value="${businessToday()}"></div>
         <button class="btn btn-primary" data-busy="Saving…" data-w>Add payment</button>
       </div></form>` : ''}`;
   m.setFooter(`<button class="btn btn-danger" data-delete data-w>Delete Order</button>${o.orderStatus !== 'Cancelled' ? '<button class="btn btn-danger mr-auto" data-cancel data-w>Cancel order</button><button class="btn btn-secondary" data-edit data-w>Edit order</button>' : ''}
@@ -1464,6 +1584,10 @@ function drawOrder(m, b) {
   if (receipt) receipt.onclick = () => previewReceipt(o.orderId);
   const eb = $('[data-edit]', m.el);
   if (eb) eb.onclick = () => busy(eb, Api.authed('listProducts').then(p => { S.products = p; orderEditor(m, b); }).catch(showErr));
+  const extend = $('[data-extend-payment]', m.el);
+  if (extend) extend.onclick = () => paymentExtensionEditor(m, o);
+  $$('[data-edit-payment]', m.el).forEach(button => button.onclick = () => paymentEditor(m, o, b.payments[+button.dataset.editPayment]));
+  $$('[data-void-payment]', m.el).forEach(button => button.onclick = () => voidPayment(m, o, b.payments[+button.dataset.voidPayment], button));
   const pf = $('#pay-f', m.el);
   if (pf) pf.onsubmit = e => {
     e.preventDefault();
@@ -1472,7 +1596,7 @@ function drawOrder(m, b) {
     if (amt > o.balance + 0.004) return toast(`That is more than the balance of ${money(o.balance)}.`, 'error');
     if (!meth) return toast('Choose the payment method.', 'error');
     busy($('button', pf), Api.authed('addPayment', o.orderId, { amount: amt, method: meth, date: $('#p-date', m.el).value }).then(nb => {
-      toast(`Payment of ${money(amt)} recorded`); S.fin = null; drawOrder(m, nb); refreshOrderRow(nb.order);
+      toast(`Payment of ${money(amt)} recorded`); refreshPaymentDetails(m, nb);
     }).catch(showErr));
   };
   $('[data-delete]', m.el).onclick = () => deleteOrderFlow(m, b);
@@ -1480,6 +1604,64 @@ function drawOrder(m, b) {
   if (track) track.onclick = () => changeFulfillment(o, fulfillmentOf(o), null, order => drawOrder(m, { ...b, order }));
   const cb = $('[data-cancel]', m.el);
   if (cb) cb.onclick = () => cancelOrderFlow(m, b);
+}
+function refreshPaymentDetails(modal, bundle) {
+  S.fin = null;
+  drawOrder(modal, bundle);
+  refreshOrderRow(bundle.order);
+  if (S.view === 'orders') loadOverdueAlert();
+  if (S.view === 'finance') loadFinance();
+}
+function paymentExtensionEditor(parent, order) {
+  const current = orderDueDate(order), today = businessToday(), base = current > today ? current : today;
+  const firstDate = addDays(base, 1);
+  const m = openModal({ title: 'Extend payment', size: 'sm',
+    body: `<form id="extension-form" class="space-y-3">
+      <p class="text-sm text-slate-600">${current ? `Current due date ${fmtDate(current)}. ` : ''}Add days from ${fmtDate(base)} or choose a later date.</p>
+      <div><label class="label" for="extension-mode">Extension type</label><select id="extension-mode" class="input"><option value="days">Add days</option><option value="date">Set a new due date</option></select></div>
+      <div data-extension-days><label class="label" for="extension-days">Days to add</label><input id="extension-days" class="input" type="number" min="1" step="1" inputmode="numeric" value="1" required></div>
+      <div class="hidden" data-extension-date><label class="label" for="extension-date">New due date</label><input id="extension-date" class="input" type="date" min="${firstDate}" value="${firstDate}" required disabled></div>
+    </form>`, footer: '<button type="button" class="btn btn-secondary" data-close>Cancel</button><button class="btn btn-primary" form="extension-form" data-save data-w>Save extension</button>' });
+  const mode = $('#extension-mode', m.body), days = $('#extension-days', m.body), date = $('#extension-date', m.body);
+  mode.onchange = () => {
+    const byDate = mode.value === 'date';
+    days.disabled = byDate; date.disabled = !byDate;
+    $('[data-extension-days]', m.body).classList.toggle('hidden', byDate);
+    $('[data-extension-date]', m.body).classList.toggle('hidden', !byDate);
+  };
+  $('[data-close]', m.el).onclick = () => m.close();
+  $('#extension-form', m.body).onsubmit = e => {
+    e.preventDefault();
+    const input = { previousDueDate: order.paymentDueDate || '', ...(mode.value === 'date' ? { dueDate: date.value } : { days: Number(days.value) }) };
+    busy($('[data-save]', m.el), Api.authed('extendPayment', order.orderId, input).then(bundle => {
+      m.close(); refreshPaymentDetails(parent, bundle); toast(`Payment due ${fmtDate(bundle.order.paymentDueDate)}`);
+    }).catch(showErr));
+  };
+}
+function paymentEditor(parent, order, payment) {
+  const methods = Array.from(new Set([...list(S.settings.paymentMethods || 'Cash, GCash, Bank Transfer, COD, Other'), payment.method].filter(Boolean)));
+  const m = openModal({ title: 'Edit payment', size: 'sm',
+    body: `<form id="payment-edit-form" class="space-y-3">
+      <div><label class="label" for="payment-edit-amount">Amount received</label><input class="input" id="payment-edit-amount" type="number" min="0.01" max="${round2(order.balance + payment.amount)}" step="0.01" value="${payment.amount}" required></div>
+      <div><label class="label" for="payment-edit-date">Payment date</label><input class="input" id="payment-edit-date" type="date" value="${h(String(payment.date || '').slice(0, 10))}" required></div>
+      <div><label class="label" for="payment-edit-method">Method</label><select class="input" id="payment-edit-method" required><option value="">Choose…</option>${methods.map(method => `<option ${method === payment.method ? 'selected' : ''}>${h(method)}</option>`).join('')}</select></div>
+    </form>`, footer: '<button type="button" class="btn btn-secondary" data-close>Cancel</button><button class="btn btn-primary" form="payment-edit-form" data-save data-w>Save payment</button>' });
+  $('[data-close]', m.el).onclick = () => m.close();
+  $('#payment-edit-form', m.body).onsubmit = e => {
+    e.preventDefault();
+    const input = { action: 'edit', revision: payment.paymentRevision, amount: Number($('#payment-edit-amount', m.body).value),
+      date: $('#payment-edit-date', m.body).value, method: $('#payment-edit-method', m.body).value };
+    busy($('[data-save]', m.el), Api.authed('modifyPayment', order.orderId, payment.entryId, input).then(bundle => {
+      m.close(); refreshPaymentDetails(parent, bundle); toast('Payment updated');
+    }).catch(showErr));
+  };
+}
+async function voidPayment(modal, order, payment, button) {
+  const label = payment.amount < 0 ? 'adjustment' : 'payment';
+  if (!(await confirmBox(`Void this ${label}?`, `Void ${money(payment.amount)} on ${fmtDate(payment.date)}. The order balance and financial reports will be updated.`, 'Void record', true))) return;
+  busy(button, Api.authed('modifyPayment', order.orderId, payment.entryId, { action: 'void', revision: payment.paymentRevision }).then(bundle => {
+    refreshPaymentDetails(modal, bundle); toast('Record voided');
+  }).catch(showErr));
 }
 /** Edits an existing order. The server reconciles stock (removed pieces go back, added pieces are deducted) and writes any change in the amount paid to Finances. */
 function orderEditor(parent, b) {
@@ -1516,8 +1698,8 @@ function orderEditor(parent, b) {
         <div class="grid grid-cols-2 gap-3">${mi('phone', 'Phone', 'tel')}${mi('email', 'Email', 'email')}</div>
         <div><label class="label" for="oe-address">Shipping address</label><textarea id="oe-address" data-mi="address" rows="2" class="input">${h(ed.miner.address)}</textarea></div>
         <div class="grid grid-cols-2 gap-3">
-          <div><label class="label" for="oe-date">Order date</label><input id="oe-date" type="date" class="input" value="${h(ed.orderDate)}"></div>
-          <div><label class="label" for="oe-notes">Internal notes</label><input id="oe-notes" class="input" maxlength="1000" value="${h(ed.notes)}"></div>
+          <div class="col-span-2 sm:col-span-1"><label class="label" for="oe-date">Order date &amp; time</label><input id="oe-date" type="datetime-local" class="input" value="${h(orderDateInput(o))}"></div>
+          <div class="col-span-2 sm:col-span-1"><label class="label" for="oe-notes">Internal notes</label><input id="oe-notes" class="input" maxlength="1000" value="${h(ed.notes)}"></div>
           <div><label class="label" for="oe-disc">Discount</label><input id="oe-disc" type="number" min="0" step="0.01" class="input" value="${h(ed.discount)}" placeholder="0.00"></div>
           <div><label class="label" for="oe-ship">Shipping fee</label><input id="oe-ship" type="number" min="0" step="0.01" class="input" value="${h(ed.shippingFee)}" placeholder="0.00"></div>
         </div>
@@ -1591,7 +1773,7 @@ function orderEditor(parent, b) {
     if (!q) { box.innerHTML = ''; return; }
     const hits = S.products.filter(p => p.status === 'Active' && maxFor(p.sku) > 0 && !inOrder.has(p.sku) && [p.name, p.variation, p.sku].join(' ').toLowerCase().includes(q)).slice(0, 8);
     box.innerHTML = hits.length ? hits.map(p => `<button type="button" data-add="${h(p.sku)}" class="flex w-full items-center gap-2 rounded-lg border border-slate-200 bg-white p-2 text-left text-sm hover:border-brand-500">
-        ${thumb(p.imageUrl, 'h-9 w-9')}
+        ${variantThumb(p, 'h-9 w-9')}
         <span class="min-w-0 flex-1 truncate"><b>${h(p.name)}</b> <span class="text-slate-500">${h(p.variation || '')} · ${h(p.sku)}</span></span>
         <span class="text-xs text-slate-500">${money(p.price)} · ${maxFor(p.sku)} available</span></button>`).join('')
       : '<p class="p-2 text-xs text-slate-500">No available item matches.</p>';
@@ -1626,7 +1808,8 @@ function orderEditor(parent, b) {
     if (t.paid > t.total + 0.004) return toast(`The amount paid (${money(t.paid)}) is more than the new total. Choose "Full payment" or lower the amount.`, 'error');
     if (t.delta > 0 && !ed.method) { $('#oe-meth', body).focus(); return toast('Choose how the extra money was paid.', 'error'); }
     const payload = { miner: ed.miner, orderDate: ed.orderDate, notes: ed.notes, invoiceRemarks: ed.invoiceRemarks, discount: num(ed.discount), shippingFee: num(ed.shippingFee),
-      items: ed.items.map(i => ({ sku: i.sku, qty: num(i.qty), unitPrice: i.unitPrice === '' ? null : num(i.unitPrice) })), amountPaid: t.paid, method: ed.method };
+      items: ed.items.map(i => ({ sku: i.sku, qty: num(i.qty), unitPrice: i.unitPrice === '' ? null : num(i.unitPrice) })),
+      amountPaid: t.paid, expectedAmountPaid: o.amountPaid, method: ed.method };
     savingEdit = true;
     busy(ev.currentTarget, saveWithReceipt($('#oe-receipt', body), canAttachReceipt(), 'editOrder', [o.orderId], payload).then(nb => {
       if (nb.products) S.products = nb.products; S.fin = null; m.close(); drawOrder(parent, nb); refreshOrderRow(nb.order); toast('Order updated');
@@ -1649,7 +1832,7 @@ function deleteOrderFlow(parent, b) {
     return toast('This older cancellation has no verified restock record. Check the stock history before deleting.', 'warn');
   }
   const units = o.cancellationRestocked === 'Yes' ? 0 : b.items.reduce((sum, line) => sum + num(line.qty), 0);
-  const recorded = b.payments.reduce((sum, entry) => sum + (entry.type === 'Income' ? num(entry.amount) : 0), 0);
+  const recorded = b.payments.filter(isActivePayment).reduce((sum, entry) => sum + num(entry.amount), 0);
   const refunds = b.payments.reduce((sum, entry) => sum + (entry.type === 'Expense' ? num(entry.amount) : 0), 0);
   const m = openModal({ title: 'Delete ' + o.invoiceNo + '?', size: 'sm',
     body: `<p class="mb-3 text-sm">This permanently removes the order.${o.receiptUrl ? ' Its payment receipt will move to Drive trash.' : ''} Handle any actual refund through your payment provider.</p>
@@ -1855,7 +2038,8 @@ function productEditor(g) {
     const keys = [];
     g.variants.forEach(x => Object.keys(x.attrs || {}).forEach(k => { if (!keys.includes(k)) keys.push(k); }));
     ed.attrs = keys.map(k => ({ name: k, values: Array.from(new Set(g.variants.map(x => (x.attrs || {})[k]).filter(Boolean))).join(', ') }));
-    ed.variants = g.variants.map(x => ({ sku: x.sku, label: x.variation, attrs: x.attrs || {}, price: x.price === g.basePrice ? '' : x.price, stock: x.stock, stockBase: x.stock }));
+    ed.variants = g.variants.map(x => ({ sku: x.sku, label: x.variation, attrs: x.attrs || {}, price: x.price === g.basePrice ? '' : x.price, stock: x.stock, stockBase: x.stock,
+      variantImageUrl: x.variantImageUrl, variantImageFileId: x.variantImageFileId }));
   }
   if (!ed.attrs.length) ed.attrs = [{ name: 'Size', values: '' }, { name: 'Color', values: '' }];
 
@@ -1891,8 +2075,14 @@ function productEditor(g) {
     </div>`,
     footer: `<button class="btn btn-secondary" data-close>Cancel</button><button class="btn btn-primary" data-save data-busy="Saving…" data-w>${isNew ? 'Add product' : 'Save changes'}</button>` });
   const body = m.body;
+  let photoUploads = 0;
 
-  const drawImg = () => { $('#pe-img', body).innerHTML = thumb(ed.imageUrl, 'h-full w-full', false); };
+  const drawImg = () => {
+    $('#pe-img', body).innerHTML = thumb(ed.imageUrl, 'h-full w-full', false);
+    $$('[data-variant-thumb]', body).forEach(box => {
+      box.innerHTML = thumb(ed.variants[+box.dataset.variantThumb].variantImageUrl, 'h-10 w-10', false, ed.imageUrl);
+    });
+  };
   const drawMode = () => {
     $$('[data-mode]', body).forEach(b => b.classList.toggle('active', b.dataset.mode === ed.mode));
     $('#pe-simple', body).classList.toggle('hidden', ed.mode !== 'simple');
@@ -1900,8 +2090,8 @@ function productEditor(g) {
   };
   const drawAttrs = () => {
     $('#pe-attrs', body).innerHTML = ed.attrs.map((a, i) => `<div class="flex gap-2">
-      <input class="input w-32" data-an="${i}" value="${h(a.name)}" placeholder="Option" aria-label="Option name">
-      <input class="input flex-1" data-av="${i}" value="${h(a.values)}" placeholder="S, M, L" aria-label="Values">
+      <input class="input min-w-0 basis-1/3" data-an="${i}" value="${h(a.name)}" placeholder="Option" aria-label="Option name">
+      <input class="input min-w-0 flex-1" data-av="${i}" value="${h(a.values)}" placeholder="S, M, L" aria-label="Values">
       <button class="btn btn-ghost btn-sm" data-ar="${i}" aria-label="Remove option">✕</button></div>`).join('');
     $$('[data-an]', body).forEach(x => x.oninput = () => { ed.attrs[+x.dataset.an].name = x.value; });
     $$('[data-av]', body).forEach(x => x.oninput = () => { ed.attrs[+x.dataset.av].values = x.value; });
@@ -1910,18 +2100,41 @@ function productEditor(g) {
   const drawVars = () => {
     const box = $('#pe-vars', body);
     if (!ed.variants.length) { box.innerHTML = '<p class="rounded-lg border border-dashed border-slate-200 p-4 text-center text-sm text-slate-500">Type option values above (e.g. Size: S, M, L) and press <b>Create variations</b>.</p>'; return; }
-    box.innerHTML = `<div class="overflow-x-auto rounded-lg border border-slate-200"><table class="min-w-full text-sm">
-      <thead class="bg-slate-50"><tr><th class="th">Variation</th><th class="th">SKU</th><th class="th w-28">Price</th><th class="th w-24">Stock</th><th></th></tr></thead>
-      <tbody class="divide-y divide-slate-100">${ed.variants.map((x, i) => `<tr>
-        <td class="px-2 py-1.5"><input class="input min-w-[140px]" data-vl="${i}" value="${h(x.label)}" placeholder="Size: M"></td>
-        <td class="px-2 py-1.5"><input class="input min-w-[120px] uppercase" data-vs="${i}" value="${h(x.sku)}" placeholder="auto"></td>
-        <td class="px-2 py-1.5"><input class="input" type="number" min="0" step="0.01" data-vp="${i}" value="${h(x.price)}" placeholder="base"></td>
-        <td class="px-2 py-1.5"><input class="input" type="number" min="0" step="1" data-vq="${i}" value="${h(x.stock)}" placeholder="0"></td>
-        <td class="px-2 py-1.5"><button class="btn btn-ghost btn-sm text-rose-600" data-vr="${i}" aria-label="Remove variation">✕</button></td></tr>`).join('')}</tbody></table></div>
+    box.innerHTML = `<div class="divide-y divide-slate-200 rounded-lg border border-slate-200">${ed.variants.map((x, i) => `<div class="p-3">
+      <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <label><span class="label">Variation</span><input class="input" data-vl="${i}" value="${h(x.label)}" placeholder="Size: M"></label>
+        <label><span class="label">SKU</span><input class="input uppercase" data-vs="${i}" value="${h(x.sku)}" placeholder="Auto"></label>
+        <label><span class="label">Price</span><input class="input" type="number" min="0" step="0.01" data-vp="${i}" value="${h(x.price)}" placeholder="Base"></label>
+        <label><span class="label">Stock</span><input class="input" type="number" min="0" step="1" data-vq="${i}" value="${h(x.stock)}" placeholder="0"></label>
+      </div>
+      <div class="mt-2 flex flex-wrap items-center gap-2">
+        <span data-variant-thumb="${i}">${thumb(x.variantImageUrl, 'h-10 w-10', false, ed.imageUrl)}</span>
+        <label class="btn btn-secondary btn-sm cursor-pointer focus-within:ring-2 focus-within:ring-brand-500">
+          <input type="file" class="sr-only" data-variant-file="${i}" accept="image/&#42;">${x.variantImageUrl ? 'Replace photo' : 'Upload variation photo'}</label>
+        ${x.variantImageUrl ? `<button type="button" class="btn btn-ghost btn-sm" data-clear-variant-photo="${i}">Use product photo</button>` : ''}
+        <button type="button" class="btn btn-ghost btn-sm ml-auto text-rose-700" data-vr="${i}">Remove variation</button>
+      </div></div>`).join('')}</div>
       <p class="mt-1 text-xs text-slate-500">${ed.variants.length} variation${ed.variants.length === 1 ? '' : 's'} · blank price = base price · blank SKU = created for you</p>`;
     const bind = (attr, key) => $$(`[data-${attr}]`, box).forEach(x => x.oninput = () => { ed.variants[+x.dataset[attr]][key] = x.value; });
     bind('vl', 'label'); bind('vs', 'sku'); bind('vp', 'price'); bind('vq', 'stock');
     $$('[data-vr]', box).forEach(x => x.onclick = () => { ed.variants.splice(+x.dataset.vr, 1); drawVars(); });
+    $$('[data-clear-variant-photo]', box).forEach(btn => btn.onclick = () => {
+      const variation = ed.variants[+btn.dataset.clearVariantPhoto];
+      variation.variantImageUrl = variation.variantImageFileId = '';
+      drawVars();
+    });
+    $$('[data-variant-file]', box).forEach(input => input.onchange = () => {
+      const file = input.files[0], variation = ed.variants[+input.dataset.variantFile];
+      if (!file || !variation) return;
+      photoUploads++;
+      input.disabled = true;
+      resizeImage(file).then(data => Api.authed('uploadProductImage', data, [ed.name, variation.label || file.name].filter(Boolean).join(' ')))
+        .then(photo => {
+          if (!m.el.isConnected || !ed.variants.includes(variation)) return;
+          variation.variantImageUrl = photo.url; variation.variantImageFileId = photo.fileId;
+          drawVars(); toast('Variation photo uploaded');
+        }).catch(showErr).finally(() => { photoUploads--; input.value = ''; input.disabled = false; });
+    });
   };
 
   $$('[data-mode]', body).forEach(b => b.onclick = () => { ed.mode = b.dataset.mode; drawMode(); });
@@ -1946,13 +2159,15 @@ function productEditor(g) {
   const noImg = $('#pe-noimg', body); if (noImg) noImg.onclick = () => { ed.imageUrl = ''; ed.imageFileId = ''; $('#pe-url', body).value = ''; drawImg(); noImg.remove(); };
   $('#pe-file', body).onchange = e => {
     const f = e.target.files[0]; if (!f) return;
+    photoUploads++;
     const label = $('#pe-file-l', body); label.textContent = 'Uploading…';
     resizeImage(f).then(url => Api.authed('uploadProductImage', url, ed.name || f.name.replace(/\.[^.]+$/, '')))
       .then(r => { ed.imageUrl = r.url; ed.imageFileId = r.fileId; $('#pe-url', body).value = ''; drawImg(); toast('Photo uploaded'); })
-      .catch(showErr).finally(() => { label.textContent = 'Upload photo'; e.target.value = ''; });
+      .catch(showErr).finally(() => { photoUploads--; label.textContent = 'Upload photo'; e.target.value = ''; });
   };
   $('[data-close]', m.el).onclick = () => m.close();
   $('[data-save]', m.el).onclick = ev => {
+    if (photoUploads) return toast('Wait for the photo upload to finish.', 'warn');
     ed.name = $('#pe-name', body).value.trim(); ed.basePrice = $('#pe-price', body).value;
     if (!ed.name) { $('#pe-name', body).focus(); return toast('Enter a product name.', 'error'); }
     if ($('#pe-price', body).value === '' || num(ed.basePrice) < 0) { $('#pe-price', body).focus(); return toast('Enter the base price.', 'error'); }
@@ -1964,7 +2179,8 @@ function productEditor(g) {
       if (!ed.variants.length) return toast('Create at least one variation, or switch to "No variations".', 'error');
       if (ed.variants.some(x => !String(x.label).trim())) return toast('Every variation needs a name, e.g. Size: M.', 'error');
       payload.variants = ed.variants.map(x => ({ sku: String(x.sku || '').trim(), label: String(x.label).trim(), attrs: x.attrs || {},
-        price: x.price === '' || x.price === null ? '' : num(x.price), stock: Math.max(0, Math.trunc(num(x.stock))), stockBase: x.stockBase }));
+        price: x.price === '' || x.price === null ? '' : num(x.price), stock: Math.max(0, Math.trunc(num(x.stock))), stockBase: x.stockBase,
+        variantImageUrl: x.variantImageUrl || '', variantImageFileId: x.variantImageFileId || '' }));
     }
     busy(ev.currentTarget, Api.authed('saveProduct', payload).then(r => {
       S.products = r.products; m.close(); toast(isNew ? 'Product added' : 'Product saved');
@@ -2600,6 +2816,8 @@ function renderAdminSettings() {
         <div><label class="label" for="c-days">Email on days left</label><input id="c-days" class="input" value="${h(c.reminderDays)}" placeholder="5, 3, 1, 0"></div>
       </div>
       ${toggleHTML('c-mail', c.emailReminders, 'Send reminder emails', '0 = on the day it ends. Each store gets at most one email a day.')}
+      <div><label class="label" for="c-reply-to">Notification reply-to email</label><input id="c-reply-to" class="input" type="email" value="${h(c.notificationReplyTo)}" placeholder="Use the support email">
+        <p class="mt-1 text-xs text-slate-500">Replies to automated notifications go here. The sending address is the Google account that runs MyBizz IMS.</p></div>
       <div class="rounded-lg bg-slate-50 p-3 text-sm">
         <div>Daily check (8 AM): ${S.admin.remindersScheduled ? '<b class="text-emerald-700">scheduled</b>' : '<b class="text-rose-700">not scheduled</b>: run setup once in the editor'}</div>
         <div>Emails Google still allows today: <b>${S.admin.mailQuota < 0 ? 'unknown' : S.admin.mailQuota}</b></div>
@@ -2635,7 +2853,11 @@ function renderAdminSettings() {
   $$('[data-sv]', box).forEach(b => b.onclick = () => {
     const k = b.dataset.sv;
     if (k === 'signup') save(b, { allowRegistration: $('#c-reg').checked, trialPlanId: $('#c-trial').value, currency: $('#c-cur').value }, 'Sign-up settings saved');
-    if (k === 'remind') save(b, { warnDays: $('#c-warn').value, reminderDays: $('#c-days').value, emailReminders: $('#c-mail').checked }, 'Reminder settings saved');
+    if (k === 'remind') {
+      const reply = $('#c-reply-to', box);
+      if (!reply.reportValidity()) return;
+      save(b, { warnDays: $('#c-warn').value, reminderDays: $('#c-days').value, emailReminders: $('#c-mail').checked, notificationReplyTo: reply.value }, 'Reminder settings saved');
+    }
     if (k === 'contact') save(b, { supportEmail: $('#c-se').value, supportPhone: $('#c-sp').value, paymentInstructions: $('#c-note').value }, 'Payment details saved');
     if (k === 'terms') save(b, { termsText: $('#c-terms').value }, 'Terms saved');
   });
