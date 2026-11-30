@@ -864,7 +864,7 @@ function viewOrder(v, modal, resetBaseline) {
     </section>
   </div>`;
 
-  modal.setFooter('<button class="btn btn-secondary" id="o-save-only" data-busy="Saving…">Save Order Only</button><button class="btn btn-primary" id="o-save" data-busy="Saving…">Save &amp; Print Invoice</button>');
+  modal.setFooter('<button class="btn btn-secondary" id="o-save-only" data-busy="Saving…">Save Order Only</button><button class="btn btn-secondary" id="o-save-png" data-busy="Saving…">Save &amp; Download Invoice</button><button class="btn btn-primary" id="o-save" data-busy="Saving…">Save &amp; Print Invoice</button>');
   const q = $('#pick-q', v);
   q.oninput = () => renderPickList();
   q.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); const first = $('#pick-list [data-add]'); if (first) { addToCart(first.dataset.add); q.select(); } } };
@@ -883,8 +883,9 @@ function viewOrder(v, modal, resetBaseline) {
     S.draft = newDraft(); LS.del(draftKey()); resetBaseline(); viewOrder(v, modal, resetBaseline);
   };
   $('#o-refresh', v).onclick = e => busy(e.currentTarget, Api.authed('listProducts').then(p => { S.products = p; renderPickList(); renderCart(); toast('Stock refreshed'); }).catch(showErr));
-  $('#o-save', modal.foot).onclick = e => saveOrder(e.currentTarget, true, modal);
-  $('#o-save-only', modal.foot).onclick = e => saveOrder(e.currentTarget, false, modal);
+  $('#o-save', modal.foot).onclick = e => saveOrder(e.currentTarget, 'print', modal);
+  $('#o-save-png', modal.foot).onclick = e => saveOrder(e.currentTarget, 'png', modal);
+  $('#o-save-only', modal.foot).onclick = e => saveOrder(e.currentTarget, '', modal);
   bindInvoicePreview(v, 'o-prev', renderDraftPreview);
   renderPay(); renderPickList(); renderCart(); renderTotals();
 }
@@ -1043,8 +1044,8 @@ function renderTotals() {
     <div class="flex justify-between py-0.5 font-semibold ${t.balance > 0 ? 'text-rose-700' : 'text-emerald-700'}"><span>Balance due</span><span>${money(t.balance)}</span></div>`;
   renderDraftPreview();
 }
-/** print = true opens the invoice window after saving; false only saves (stock is taken either way). */
-function saveOrder(btn, print, modal) {
+/** After saving: output 'print' opens the print window, 'png' downloads the invoice as a picture, '' only saves (stock is taken either way). */
+function saveOrder(btn, output, modal) {
   if (S.savingOrder) return;
   const d = S.draft, t = draftTotals(d);
   if (!d.miner.name.trim()) { $('#m-name').focus(); return toast("Enter the miner's name.", 'error'); }
@@ -1063,17 +1064,23 @@ function saveOrder(btn, print, modal) {
     payment: { type: d.payType, amount: num(d.payAmount), method: d.payMethod }
   };
   S.savingOrder = true;
-  $$('#o-save, #o-save-only').forEach(b => { b.disabled = true; });
+  const saveButtons = '#o-save, #o-save-png, #o-save-only';
+  $$(saveButtons).forEach(b => { b.disabled = true; });
   busy(btn, saveWithReceipt($('#o-receipt', modal.body), d.payType !== 'unpaid', 'createOrder', [], payload).then(res => {
     S.products = res.products; S.draft = null; LS.del(draftKey()); S.orders = null; S.fin = null;
+    const fmt = previewFmt();
     modal.close();
     if (S.view === 'orders') { renderOrderList(); loadOrders(); loadOverdueAlert(); }
-    if (print) { toast(`Order ${res.order.invoiceNo} saved`); printSavedInvoice(res, previewFmt()).catch(showErr); }
+    if (output === 'print') { toast(`Order ${res.order.invoiceNo} saved`); printSavedInvoice(res, fmt).catch(showErr); }
+    else if (output === 'png') {
+      toast(`Order ${res.order.invoiceNo} saved. Downloading the invoice…`);
+      downloadInvoicePng(res, fmt).catch(e => toast(`Order ${res.order.invoiceNo} is saved, but the picture could not be made (${e.message}). Download it from Orders → the order → Print invoice.`, 'error'));
+    }
     else toast(`Order ${res.order.invoiceNo} saved. Print it any time from Orders.`);
   }).catch(e => {
     if (e.code === 'STOCK') Api.authed('listProducts').then(p => { S.products = p; renderPickList(); renderCart(); }).catch(() => {});
     showErr(e);
-  }).finally(() => { S.savingOrder = false; $$('#o-save, #o-save-only').forEach(b => { b.disabled = false; }); }));
+  }).finally(() => { S.savingOrder = false; $$(saveButtons).forEach(b => { b.disabled = false; }); }));
 }
 
 /* ---------- live invoice preview (New order + Edit order) ---------- */
@@ -1580,8 +1587,8 @@ function drawOrder(m, b) {
     ${open ? `<form id="pay-f" class="mt-4 rounded-lg border border-brand-200 bg-brand-50/50 p-3">
       <div class="mb-2 text-sm font-semibold text-brand-800">Record a payment</div>
       <div class="grid grid-cols-2 gap-3 md:grid-cols-4 md:items-end">
-        <div><label class="label" for="p-amt">Amount</label><input id="p-amt" class="input" type="number" step="0.01" min="0.01" max="${o.balance}" value="${o.balance}"></div>
-        <div><label class="label" for="p-meth">Method</label><select id="p-meth" class="input"><option value="">Choose…</option>${methods.map(x => `<option ${x === o.paymentMethod ? 'selected' : ''}>${h(x)}</option>`).join('')}</select></div>
+        <div><label class="label" for="p-amt">Amount paid</label><input id="p-amt" class="input" type="number" step="0.01" min="0.01" max="${o.balance}" value="" placeholder="Balance ${h(money(o.balance))}" required autocomplete="off"></div>
+        <div><label class="label" for="p-meth">Payment method</label><select id="p-meth" class="input" required><option value="" selected>Select Payment Method</option>${methods.map(x => `<option>${h(x)}</option>`).join('')}</select></div>
         <div><label class="label" for="p-date">Date</label><input id="p-date" class="input" type="date" value="${businessToday()}"></div>
         <button class="btn btn-primary" data-busy="Saving…" data-w>Add payment</button>
       </div></form>` : ''}`;
@@ -1600,10 +1607,11 @@ function drawOrder(m, b) {
   const pf = $('#pay-f', m.el);
   if (pf) pf.onsubmit = e => {
     e.preventDefault();
-    const amt = num($('#p-amt', m.el).value), meth = $('#p-meth', m.el).value;
-    if (!(amt > 0)) return toast('Enter the amount received.', 'error');
-    if (amt > o.balance + 0.004) return toast(`That is more than the balance of ${money(o.balance)}.`, 'error');
-    if (!meth) return toast('Choose the payment method.', 'error');
+    const amtInput = $('#p-amt', m.el), methInput = $('#p-meth', m.el);
+    const amt = num(amtInput.value), meth = methInput.value;
+    if (!(amt > 0)) { amtInput.focus(); return toast('Enter the amount paid.', 'error'); }
+    if (amt > o.balance + 0.004) { amtInput.focus(); return toast(`That is more than the balance of ${money(o.balance)}.`, 'error'); }
+    if (!meth) { methInput.focus(); return toast('Select the payment method.', 'error'); }
     busy($('button', pf), Api.authed('addPayment', o.orderId, { amount: amt, method: meth, date: $('#p-date', m.el).value }).then(nb => {
       toast(`Payment of ${money(amt)} recorded`); refreshPaymentDetails(m, nb);
     }).catch(showErr));
