@@ -271,6 +271,16 @@ function applyBoot(b) {
   if (b.renewal) S.renewal = b.renewal;
   document.body.classList.toggle('locked', !!(S.sub && S.sub.locked));
 }
+/** A read started early (on page load, next to getBootstrap); takePrefetch hands it to its screen once. */
+function prefetch(fn) {
+  const p = Api.call(fn, Session.token);
+  p.catch(() => {});
+  S.prefetch = { fn, token: Session.token, p };
+}
+function takePrefetch(fn) {
+  const pre = S.prefetch; S.prefetch = null;
+  return pre && pre.fn === fn && pre.token === Session.token ? pre.p.catch(() => Api.authed(fn)) : Api.authed(fn);
+}
 function refreshSubscription() {
   return Api.authed('getBootstrap').then(b => { applyBoot(b); renderSubBanner(); if (S.view === 'orders') { go('orders'); } }).catch(() => {});
 }
@@ -475,15 +485,16 @@ const brandWordmark = () => '<span class="text-brand-900">My</span><span class="
 const App = {
   start() {
     Session.load();
-    Api.call('getPublicConfig').then(c => { S.publicCfg = c; }).catch(() => {}).finally(() => {
-      if (!Session.token) return this.showLogin();
-      Api.authed('getBootstrap').then(b => {
-        Session.user = Object.assign({}, Session.user, b.user); Session.imp = b.impersonating || null; Session.save();
-        if (Session.imp) S.warned = true;
-        applyBoot(b);
-        this.enter();
-      }).catch(e => { if (Session.token) { Session.clear(); this.showLogin(e.message); } });
-    });
+    const cfg = Api.call('getPublicConfig').then(c => { S.publicCfg = c; }).catch(() => {});
+    if (!Session.token) { cfg.then(() => this.showLogin()); return; }
+    /* Logged in already: ask for everything the first screen needs at the same time instead of one after another. */
+    prefetch(Session.user && Session.user.role === 'Admin' ? 'adminListUsers' : 'listOrders');
+    Promise.all([cfg, Api.authed('getBootstrap')]).then(([, b]) => {
+      Session.user = Object.assign({}, Session.user, b.user); Session.imp = b.impersonating || null; Session.save();
+      if (Session.imp) S.warned = true;
+      applyBoot(b);
+      this.enter();
+    }).catch(e => { S.prefetch = null; if (Session.token) { Session.clear(); this.showLogin(e.message); } });
   },
   enter() {
     renderShell();
@@ -1143,16 +1154,18 @@ function overdueAge(o) {
   if (!lim || o.orderStatus === 'Cancelled' || o.paymentStatus === 'Paid' || !(num(o.balance) > 0)) return 0;
   return Math.max(0, daysSince(orderDueDate(o)));
 }
-/** The alert at the top of New order: overdue orders across all dates. */
-function loadOverdueAlert() {
-  return Api.authed('getOverdueSummary').then(r => {
-    const box = $('#o-alert'); if (!box) return;
-    if (!r || !r.days || !r.count) { box.innerHTML = ''; return; }
-    box.innerHTML = `<div class="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
-      <span class="min-w-0 flex-1"><b>${plural(r.count, 'overdue order')}</b> · ${money(r.balance)} to collect (${r.unpaid} unpaid, ${r.partial} partly paid).</span>
-      <button class="btn btn-sm bg-white text-rose-700 ring-1 ring-rose-200 hover:bg-rose-100" id="o-alert-go">View overdue orders</button></div>`;
-    $('#o-alert-go', box).onclick = () => openOrdersTile('overdue', '', '');
-  }).catch(() => {});
+/** The alert at the top of Orders: overdue orders across all dates. It is worked out from the loaded order list
+ *  (every order, any date), so it needs no server call of its own; renderOrderList keeps it current. */
+function loadOverdueAlert() { renderOverdueAlert(); return Promise.resolve(); }
+function renderOverdueAlert() {
+  const box = $('#o-alert'); if (!box) return;
+  const late = overdueLimit() && S.orders ? S.orders.filter(o => overdueAge(o) > 0) : [];
+  if (!late.length) { box.innerHTML = ''; return; }
+  const balance = late.reduce((sum, o) => sum + num(o.balance), 0), partial = late.filter(o => o.paymentStatus === 'Partial').length;
+  box.innerHTML = `<div class="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
+    <span class="min-w-0 flex-1"><b>${plural(late.length, 'overdue order')}</b> · ${money(balance)} to collect (${late.length - partial} unpaid, ${partial} partly paid).</span>
+    <button class="btn btn-sm bg-white text-rose-700 ring-1 ring-rose-200 hover:bg-rose-100" id="o-alert-go">View overdue orders</button></div>`;
+  $('#o-alert-go', box).onclick = () => openOrdersTile('overdue', '', '');
 }
 /** Opens Orders on a tile (overdue, shipping…) for a date range ('' = all dates). */
 function openOrdersTile(tile, from, to) {
@@ -1393,14 +1406,14 @@ function viewOrders(v) {
   allDates.onclick = () => { from.value = to.value = ''; filterDates(); };
   search.oninput = () => { f.q = search.value.trim(); renderOrderList(); };
   $('#of', v).onsubmit = e => { e.preventDefault(); };
-  $('#of button[data-busy]', v).onclick = e => busy(e.currentTarget, Promise.all([loadOrders(), loadOverdueAlert()]));
+  $('#of button[data-busy]', v).onclick = e => busy(e.currentTarget, loadOrders());
   $('#o-tiles', v).onclick = e => { const t = e.target.closest('[data-tile]'); if (t) { f.tile = t.dataset.tile; renderOrderList(); } };
   $('#new-order', v).onclick = openNewOrder;
-  renderOrderList(); loadOrders(); loadOverdueAlert();
+  renderOrderList(); loadOrders();
 }
 function loadOrders() {
   const token = Session.token;
-  return Api.authed('listOrders').then(rows => { if (token === Session.token) { S.orders = rows; renderOrderList(); } })
+  return takePrefetch('listOrders').then(rows => { if (token === Session.token) { S.orders = rows; renderOrderList(); } })
     .catch(e => { showErr(e); const b = $('#o-list'); if (b && !S.orders) b.innerHTML = `<div class="p-8 text-center text-sm text-rose-600">${h(e.message)}</div>`; });
 }
 function renderOrderTiles(all) {
@@ -1418,6 +1431,7 @@ function renderOrderTiles(all) {
 function renderOrderList() {
   const box = $('#o-list'); if (!box) return;
   renderLowStockAlert();
+  renderOverdueAlert();
   if (!S.orders) return;
   const f = S.ordersFilter, filtered = filterOrders(S.orders, f);
   renderOrderTiles(filtered);
@@ -2658,7 +2672,7 @@ function viewSettings(v) {
  * ADMIN DASHBOARD  (Stores, Plans, Settings)
  * ===================================================================== */
 function loadAdmin(quiet) {
-  return Api.authed('adminListUsers').then(r => {
+  return takePrefetch('adminListUsers').then(r => {
     S.admin = r;
     S.settings = Object.assign({}, S.settings, { currency: r.config.currency });
     if (quiet) return;
