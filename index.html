@@ -525,7 +525,7 @@ function previewPayment(total, amountPaid, overpaymentRefunded = 0) {
   const pendingOverpayment = Math.max(0, round2(net - total));
   return { amountPaid, overpaymentRefunded, pendingOverpayment, overpaymentAmount: Math.max(0, round2(amountPaid - total)),
     balance: Math.max(0, round2(total - net)),
-    paymentStatus: pendingOverpayment ? 'Overpaid' : net === total ? overpaymentRefunded ? 'Refunded' : 'Paid' : net > 0 ? 'Partial' : 'Unpaid' };
+    paymentStatus: !amountPaid ? 'Unpaid' : pendingOverpayment ? 'Overpaid' : net === total ? overpaymentRefunded ? 'Refunded' : 'Paid' : net > 0 ? 'Partial' : 'Unpaid' };
 }
 function payBadge(o) {
   const status = overpaymentPending(o) > 0 ? 'Overpaid' : o.paymentStatus;
@@ -966,13 +966,17 @@ function exitImpersonation(msg) {
  * ===================================================================== */
 function draftKey() { return 'mybizz_draft_' + (Session.user && Session.user.userId); }
 function newDraft() {
-  return { miner: { name: '', phone: '', email: '', address: '' }, items: [], discount: '', shippingFee: '', payType: 'unpaid', payAmount: '', payMethod: '', orderDate: businessNow(), notes: '', invoiceRemarks: S.settings.invoiceRemarksDefault || '' };
+  return { miner: { name: '', phone: '', email: '', address: '' }, items: [], discount: '', shippingFee: '', payAmount: 0, payMethod: '', orderDate: businessNow(), notes: '', invoiceRemarks: S.settings.invoiceRemarksDefault || '' };
 }
 function loadDraft() {
   if (S.draft) return S.draft;
   try {
     const saved = JSON.parse(LS.get(draftKey()) || 'null');
     S.draft = Object.assign(newDraft(), saved || {});
+    if (saved?.payType === 'full') S.draft.payAmount = draftTotals(S.draft).total;
+    else if (saved?.payType === 'unpaid') S.draft.payAmount = 0;
+    S.draft.payAmount = Math.max(0, round2(num(S.draft.payAmount)));
+    delete S.draft.payType;
     if (/^\d{4}-\d{2}-\d{2}$/.test(S.draft.orderDate)) S.draft.orderDate += businessNow().slice(10);
     if (saved && saved.notes && !Object.hasOwn(saved, 'invoiceRemarks')) S.draft.invoiceRemarks = saved.notes;
   } catch (e) { S.draft = newDraft(); }
@@ -984,7 +988,7 @@ function draftTotals(d) {
   const subtotal = round2(d.items.reduce((s, it) => s + round2(num(it.unitPrice) * num(it.qty)), 0));
   const discount = Math.min(Math.max(0, num(d.discount)), subtotal + Math.max(0, num(d.shippingFee)));
   const total = round2(subtotal - discount + Math.max(0, num(d.shippingFee)));
-  const paid = d.payType === 'full' ? total : d.payType === 'partial' ? Math.max(0, round2(num(d.payAmount))) : 0;
+  const paid = Math.max(0, round2(num(d.payAmount)));
   return { subtotal, discount, total, ...previewPayment(total, paid) };
 }
 
@@ -1044,15 +1048,13 @@ function viewOrder(v, modal, resetBaseline) {
             <div><label class="label" for="o-disc">Discount</label><input id="o-disc" class="input" type="number" min="0" step="0.01" value="${h(d.discount)}" placeholder="0.00"></div>
             <div><label class="label" for="o-ship">Shipping fee</label><input id="o-ship" class="input" type="number" min="0" step="0.01" value="${h(d.shippingFee)}" placeholder="0.00"></div>
           </div>
-          <div>
+          <div class="flex flex-wrap items-center justify-between gap-2">
             <span class="label">Payment status</span>
-            <div class="flex rounded-lg bg-slate-100 p-1" id="pay-seg">
-              <button class="seg" data-pay="unpaid">Unpaid</button><button class="seg" data-pay="partial">Down payment</button><button class="seg" data-pay="full">Exact Amount</button>
-            </div>
+            <span id="o-payment-status" class="uppercase" role="status"></span>
           </div>
-          <div class="grid grid-cols-2 gap-3" id="pay-fields">
-            <div id="pay-amt-w"><label class="label" for="o-amt">Amount received</label><input id="o-amt" class="input" type="number" min="0" step="0.01" value="${h(d.payAmount)}" placeholder="0.00"></div>
-            <div id="pay-meth-w"><label class="label" for="o-meth">Method</label>
+          <div class="grid gap-3 sm:grid-cols-2">
+            <div><label class="label" for="o-amt">Amount Paid</label><input id="o-amt" class="input" type="number" min="0" step="0.01" inputmode="decimal" value="${h(d.payAmount)}" required></div>
+            <div id="pay-meth-w"><label class="label" for="o-meth">Payment method</label>
               <select id="o-meth" class="input"><option value="">Choose…</option>${methods.map(m => `<option ${m === d.payMethod ? 'selected' : ''}>${h(m)}</option>`).join('')}</select></div>
           </div>
           ${receiptField('o')}
@@ -1077,9 +1079,17 @@ function viewOrder(v, modal, resetBaseline) {
   $('#o-remarks', v).oninput = e => { d.invoiceRemarks = e.target.value; saveDraft(); renderDraftPreview(); };
   $('#o-disc', v).oninput = e => { d.discount = e.target.value; saveDraft(); renderTotals(); };
   $('#o-ship', v).oninput = e => { d.shippingFee = e.target.value; saveDraft(); renderTotals(); };
-  $('#o-amt', v).oninput = e => { d.payAmount = e.target.value; saveDraft(); renderTotals(); };
+  const amountInput = $('#o-amt', v);
+  amountInput.onkeydown = e => { if (e.key === '-') e.preventDefault(); };
+  amountInput.oninput = () => {
+    if (amountInput.valueAsNumber < 0) amountInput.value = '0';
+    d.payAmount = amountInput.value;
+    saveDraft(); renderTotals();
+  };
+  amountInput.onblur = () => {
+    if (!amountInput.value && !amountInput.validity.badInput) { amountInput.value = '0'; amountInput.oninput(); }
+  };
   $('#o-meth', v).onchange = e => { d.payMethod = e.target.value; saveDraft(); renderDraftPreview(); };
-  $$('[data-pay]', v).forEach(b => b.onclick = () => { d.payType = b.dataset.pay; saveDraft(); renderPay(); renderTotals(); });
   $('#o-clear', v).onclick = async () => {
     if ((d.items.length || $('#o-receipt', v).files.length) && !(await confirmBox('Clear this order?', 'The draft and selected receipt will be cleared.', 'Clear', true))) return;
     S.draft = newDraft(); LS.del(draftKey()); resetBaseline(); viewOrder(v, modal, resetBaseline);
@@ -1089,15 +1099,7 @@ function viewOrder(v, modal, resetBaseline) {
   $('#o-save-png', modal.foot).onclick = e => saveOrder(e.currentTarget, 'png', modal);
   $('#o-save-only', modal.foot).onclick = e => saveOrder(e.currentTarget, '', modal);
   bindInvoicePreview(v, 'o-prev', renderDraftPreview);
-  renderPay(); renderPickList(); renderCart(); renderTotals();
-}
-function renderPay() {
-  const d = S.draft;
-  $$('[data-pay]').forEach(b => b.classList.toggle('active', b.dataset.pay === d.payType));
-  $('#pay-fields').classList.toggle('hidden', d.payType === 'unpaid');
-  $('#pay-amt-w').classList.toggle('hidden', d.payType !== 'partial');
-  $('#pay-meth-w').classList.toggle('col-span-2', d.payType === 'full');
-  $('#o-receipt-field').classList.toggle('hidden', d.payType === 'unpaid');
+  renderPickList(); renderCart(); renderTotals();
 }
 
 function receiptField(prefix, hasReceipt = false) {
@@ -1240,6 +1242,9 @@ function renderCart() {
 function renderTotals() {
   const box = $('#totals'); if (!box) return;
   const t = draftTotals(S.draft);
+  $('#o-payment-status').innerHTML = payBadge(t);
+  $('#pay-meth-w').classList.toggle('hidden', !t.amountPaid);
+  $('#o-receipt-field').classList.toggle('hidden', !t.amountPaid);
   box.innerHTML = `
     <div class="flex justify-between py-0.5"><span class="text-slate-500">Subtotal</span><span>${money(t.subtotal)}</span></div>
     ${t.discount ? `<div class="flex justify-between py-0.5"><span class="text-slate-500">Discount</span><span>−${money(t.discount)}</span></div>` : ''}
@@ -1261,17 +1266,20 @@ function saveOrder(btn, output, modal) {
     const issue = orderQuantityIssue(item, product && product.status === 'Active' ? product.stock : 0);
     if (issue) { $(`[data-qty="${i}"]`, modal.body).focus(); return toast(`${product ? product.name : item.sku}: ${issue}`, 'error'); }
   }
-  if (d.payType === 'partial' && !(num(d.payAmount) > 0)) { $('#o-amt').focus(); return toast('Enter the down payment amount.', 'error'); }
-  if (d.payType !== 'unpaid' && !d.payMethod) { $('#o-meth').focus(); return toast('Choose the payment method.', 'error'); }
+  const amountInput = $('#o-amt', modal.body), amountPaid = amountInput.valueAsNumber;
+  if (!amountInput.reportValidity() || !Number.isSafeInteger(Math.round(amountPaid * 100)) || amountPaid < 0) {
+    amountInput.focus(); return toast('Enter a non-negative amount with up to two decimal places.', 'error');
+  }
+  if (amountPaid > 0 && !d.payMethod) { $('#o-meth').focus(); return toast('Choose the payment method.', 'error'); }
   const payload = {
     miner: d.miner, orderDate: d.orderDate, notes: d.notes, invoiceRemarks: d.invoiceRemarks, discount: num(d.discount), shippingFee: num(d.shippingFee),
     items: d.items.map(i => ({ sku: i.sku, qty: num(i.qty), unitPrice: i.unitPrice === '' ? null : num(i.unitPrice) })),
-    payment: { type: d.payType, amount: num(d.payAmount), method: d.payMethod }
+    payment: { amountPaid, method: amountPaid > 0 ? d.payMethod : '' }
   };
   S.savingOrder = true;
   const saveButtons = '#o-save, #o-save-png, #o-save-only';
   $$(saveButtons).forEach(b => { b.disabled = true; });
-  busy(btn, saveWithReceipt($('#o-receipt', modal.body), d.payType !== 'unpaid', 'createOrder', [], payload).then(res => {
+  busy(btn, saveWithReceipt($('#o-receipt', modal.body), amountPaid > 0, 'createOrder', [], payload).then(res => {
     S.products = res.products; S.draft = null; LS.del(draftKey()); S.orders = null; S.fin = null;
     const fmt = previewFmt();
     modal.close();
@@ -1320,7 +1328,7 @@ function draftBundle() {
     qty: num(it.qty), unitPrice: num(it.unitPrice), lineTotal: round2(num(it.qty) * num(it.unitPrice)) }; });
   return { order: { invoiceNo: 'NEW (not saved)', orderId: 'not saved yet', orderDate: d.orderDate || businessNow(), minerName: d.miner.name || 'Miner name',
     phone: d.miner.phone, email: d.miner.email, address: d.miner.address, ...t, shippingFee: Math.max(0, num(d.shippingFee)),
-    paymentMethod: d.payType !== 'unpaid' ? d.payMethod : '', orderStatus: 'Active', fulfillmentStatus: 'Order Placed', invoiceRemarks: d.invoiceRemarks, remarksSet: 'Yes' },
+    paymentMethod: t.amountPaid > 0 ? d.payMethod : '', orderStatus: 'Active', fulfillmentStatus: 'Order Placed', invoiceRemarks: d.invoiceRemarks, remarksSet: 'Yes' },
     items, payments: [] };
 }
 let previewTimer = 0;
