@@ -225,7 +225,7 @@ const Api = (() => {
         if (--pending === 0) setTimeout(() => { if (pending === 0) showLoading(false); }, 0);
       });
   }
-  const WRITES = new Set(['saveProduct', 'deleteProduct', 'uploadProductImage', 'adjustStock', 'createOrder', 'addPayment', 'extendPayment', 'modifyPayment', 'refundOverpayment', 'recordRefund', 'cancelOrder',
+  const WRITES = new Set(['saveProduct', 'deleteProduct', 'uploadProductImage', 'adjustStock', 'createOrder', 'addPayment', 'extendPayment', 'modifyPayment', 'refundOverpayment', 'recordRefund', 'attachOrderReceipts', 'cancelOrder',
     'saveExpense', 'deleteFinanceEntry', 'saveStoreSettings', 'saveStoreLogo', 'editOrder', 'deleteOrder', 'updateFulfillment']);
   function authed(fn, ...args) {
     if (WRITES.has(fn) && S.sub && S.sub.locked) { openRenewal(); return Promise.reject(err('Your subscription has ended, so your store is read-only. Renew your plan to make changes.', 'SUBSCRIPTION_EXPIRED')); }
@@ -624,6 +624,11 @@ function featuresList(f) { return String(f || '').split('|').map(x => x.trim()).
 /* ---------- client discounts (set per store by the admin; same rule as the server's discountedPrice_) ---------- */
 const discountedPrice = (price, d) => !d ? round2(num(price)) : Math.max(0, round2(d.type === 'Percentage' ? num(price) * (1 - num(d.value) / 100) : num(price) - num(d.value)));
 const discountText = (d, c) => !d ? '' : `${d.type === 'Percentage' ? `${num(d.value)}%` : moneyIn(d.value, c)} off · ${d.duration === 'Recurring' ? 'every renewal' : 'next renewal only'}`;
+function discountForPlan(discount, planId) {
+  if (!discount) return null;
+  const scope = discount.applicablePlans || 'ALL';
+  return scope === 'ALL' || scope.split(',').includes(planId) ? discount : null;
+}
 function planCard(p, current, selectable = false, selected = false, disc = null) {
   const pay = discountedPrice(p.price, disc), cut = disc && pay < num(p.price);
   return `<div ${selectable ? `role="radio" tabindex="0" data-plan="${h(p.planId)}" aria-checked="${selected}"` : ''} class="card tile p-4 ${selectable ? 'cursor-pointer transition hover:ring-2 hover:ring-brand-200' : ''} ${selected ? 'ring-2 ring-brand-500' : ''}" data-tone="${selected || (!selectable && current) ? 'teal' : 'neutral'}" data-current="${current}">
@@ -653,7 +658,7 @@ function openRenewal() {
       <div id="rr-status"></div>
       <ol class="space-y-5" id="rr-steps">
         <li><div class="mb-2 text-sm font-semibold"><span class="mr-1 inline-grid h-5 w-5 place-items-center rounded-full bg-brand-500 text-xs text-white">1</span> Choose a plan</div>
-          ${s.discount ? `<p class="mb-2 rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-800">Your discount is applied: <b>${h(discountText(s.discount, r.currency))}</b>. Pay the discounted amount shown.</p>` : ''}
+          ${s.discount ? `<p id="rr-discount" hidden class="mb-2 rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-800">Your discount is applied: <b>${h(discountText(s.discount, r.currency))}</b>. Pay the discounted amount shown.</p>` : ''}
           ${S.plans.length ? `<div class="grid grid-cols-1 gap-3 sm:grid-cols-2" role="radiogroup" aria-label="Plans" id="rr-plans"></div>` : '<p class="text-sm text-slate-500">No plans are on sale right now. Contact us to renew.</p>'}</li>
         <li><div class="mb-2 text-sm font-semibold"><span class="mr-1 inline-grid h-5 w-5 place-items-center rounded-full bg-brand-500 text-xs text-white">2</span> Pay <span id="rr-amount"></span> by QR code or bank transfer</div>
           <div class="grid grid-cols-1 gap-4 ${r.qrUrl ? 'sm:grid-cols-[220px_1fr]' : ''}">
@@ -678,13 +683,16 @@ function openRenewal() {
   const plan = () => S.plans.find(p => p.planId === st.planId);
   const drawPlans = () => {
     const box = $('#rr-plans', m.el); if (!box) return;
-    box.innerHTML = S.plans.map(p => planCard(p, p.planId === s.planId, true, p.planId === st.planId, s.discount)).join('');
+    box.innerHTML = S.plans.map(p => planCard(p, p.planId === s.planId, true, p.planId === st.planId, p.planId === st.planId ? discountForPlan(s.discount, p.planId) : null)).join('');
     $$('[data-plan]', box).forEach(c => {
       c.onclick = () => { st.planId = c.dataset.plan; drawPlans(); };
       c.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); c.click(); } };
     });
     const p = plan();
-    const pay = p ? discountedPrice(p.price, s.discount) : 0;
+    const discount = p && discountForPlan(s.discount, p.planId);
+    const banner = $('#rr-discount', m.el);
+    if (banner) banner.hidden = !discount;
+    const pay = p ? discountedPrice(p.price, discount) : 0;
     $('#rr-amount', m.el).innerHTML = p ? `<b>${moneyIn(pay, r.currency)}</b>${pay < num(p.price) ? ` <span class="font-normal text-slate-500">(instead of ${moneyIn(p.price, r.currency)})</span>` : ''}` : '';
   };
   const drawStatus = () => {
@@ -731,7 +739,7 @@ function openRenewal() {
     if (ref.length < 4) { $('#rr-ref', m.el).focus(); return toast('Enter the reference number of your payment.', 'error'); }
     if (!file.files.length) { file.focus(); return toast('Upload a screenshot of your transfer receipt.', 'error'); }
     busy(e.currentTarget, (st.picture ? Promise.resolve(st.picture) : pick())
-      .then(picture => Api.authed('submitRenewal', { planId: st.planId, referenceNo: ref, receipt: picture }))
+      .then(picture => Api.authed('submitRenewal', { planId: st.planId, expectedAmount: discountedPrice(plan().price, discountForPlan(s.discount, st.planId)), referenceNo: ref, receipt: picture }))
       .then(list => {
         st.list = list; S.renewalReq = list[0] || null;
         file.value = ''; st.picture = ''; thumb.classList.add('hidden'); $('#rr-ref', m.el).value = '';
@@ -1111,8 +1119,8 @@ function viewOrder(v, modal, resetBaseline) {
 function receiptField(prefix, hasReceipt = false) {
   return `<div id="${prefix}-receipt-field" class="hidden rounded-lg border border-slate-200 bg-slate-50 p-3">
     <label for="${prefix}-receipt" class="label">Upload Payment Receipt</label>
-    <input id="${prefix}-receipt" type="file" accept="image/png,image/jpeg,image/webp" class="block w-full text-sm">
-    <p class="mt-1 text-xs text-slate-600">Optional. PNG, JPEG or WebP, up to 4 MB.${hasReceipt ? ' A new image is added to this order’s receipts; earlier ones are kept.' : ''}</p>
+    <input id="${prefix}-receipt" type="file" multiple data-order-images accept="image/png,image/jpeg,image/webp" class="block w-full text-sm">
+    <p class="mt-1 text-xs text-slate-600">Optional. PNG, JPEG or WebP, up to 3 images per batch, 4 MB each.${hasReceipt ? ' A new image is added to this order’s receipts; earlier ones are kept.' : ''}</p>
     ${hasReceipt ? '<button type="button" class="btn btn-secondary btn-sm mt-2" data-receipt-preview>Preview Receipt</button>' : ''}
   </div>`;
 }
@@ -1132,22 +1140,60 @@ function readReceipt(input) {
   });
 }
 
-function saveWithReceipt(input, include, action, args, payload) {
-  return (include ? readReceipt(input) : Promise.resolve('')).then(image => {
-    if (image) payload.receipt = image;
-    return Api.authed(action, ...args, payload);
-  });
+function validateReceiptFiles(input) {
+  const files = Array.from(input.files);
+  if (files.length > 3) throw new Error('Choose up to 3 images per batch. You can add another batch afterward.');
+  if (files.some(f => !['image/png', 'image/jpeg', 'image/webp'].includes(f.type) || !f.size || f.size > 4 * 1024 * 1024))
+    throw new Error('Each image must be a PNG, JPEG or WebP of up to 4 MB.');
+  return files;
 }
-
-/** A receipt picture from a file input: small PNG / JPEG / WebP files as they are, bigger pictures made smaller (JPEG). */
-function receiptImageOf(input) {
-  const f = input.files[0];
-  if (!f) return Promise.resolve('');
-  return ['image/png', 'image/jpeg', 'image/webp'].includes(f.type) && f.size <= 1.5 * 1024 * 1024 ? readReceipt(input) : resizeImage(f, 2000);
+document.addEventListener('change', e => {
+  const input = e.target;
+  if (!input.matches?.('[data-order-images]')) return;
+  try { validateReceiptFiles(input); input.setCustomValidity(''); }
+  catch (err) { input.setCustomValidity(err.message); input.reportValidity(); }
+});
+async function saveWithReceipt(input, include, action, args, payload) {
+  const receipts = [];
+  if (include) {
+    for (const file of validateReceiptFiles(input)) receipts.push(await readReceipt({ files: [file] }));
+  }
+  return Api.authed(action, ...args, { ...payload, receipts });
+}
+function previewFirstImage(input, thumb) {
+  input.onchange = () => {
+    thumb.classList.add('hidden');
+    let files;
+    try { files = validateReceiptFiles(input); } catch { return; }
+    if (!files.length) return;
+    const url = URL.createObjectURL(files[0]);
+    thumb.onload = thumb.onerror = () => URL.revokeObjectURL(url);
+    thumb.src = url;
+    thumb.classList.remove('hidden');
+  };
+}
+function attachmentButton(orderId) {
+  return S.sub?.locked ? '' : `<button type="button" class="btn btn-secondary btn-sm" data-w data-order-attach="${h(orderId)}">Upload Receipt / Screenshot</button>`;
+}
+function attachScreenshots(orderId, onSaved) {
+  const modal = openModal({ title: 'Upload Receipt / Screenshot', size: 'sm',
+    body: '<label for="general-images" class="label">Supporting screenshots</label><input id="general-images" class="input" type="file" multiple required data-order-images accept="image/png,image/jpeg,image/webp"><p class="mt-2 text-sm text-slate-600">Choose up to 3 images, 4 MB each. These appear as general attachments in the receipt gallery.</p>',
+    footer: '<button class="btn btn-secondary" data-close>Cancel</button><button class="btn btn-primary" data-upload data-busy="Uploading…">Upload</button>' });
+  $('[data-close]', modal.el).onclick = () => modal.close();
+  $('[data-upload]', modal.el).onclick = e => {
+    const input = $('#general-images', modal.body);
+    if (!input.reportValidity()) return;
+    busy(e.currentTarget, saveWithReceipt(input, true, 'attachOrderReceipts', [orderId], {}).then(bundle => {
+      modal.close();
+      refreshOrderRow(bundle.order);
+      if (onSaved) onSaved(bundle);
+      toast('Attachments saved');
+    }).catch(showErr));
+  };
 }
 /* ---------- Order receipts: every payment and refund receipt of an order, oldest first ---------- */
 const receiptCountOf = o => num(o.receiptCount) || (o.receiptUrl ? 1 : 0);
-const RECEIPT_TONES = { Initial: 'bg-brand-50 text-brand-800', Payment: 'bg-emerald-50 text-emerald-800', Refund: 'bg-sky-50 text-sky-800' };
+const RECEIPT_TONES = { Attachment: 'bg-violet-50 text-violet-800', Initial: 'bg-brand-50 text-brand-800', Payment: 'bg-emerald-50 text-emerald-800', Refund: 'bg-sky-50 text-sky-800' };
 const receiptButtonLabel = (o, text = 'Preview Receipt') => {
   const n = receiptCountOf(o);
   return `${text}${n > 1 ? ` <span class="ml-1 inline-grid min-w-[1.25rem] place-items-center rounded-full bg-brand-600 px-1 text-[10px] font-bold leading-4 text-white" aria-label="${n} receipts">${n}</span>` : ''}`;
@@ -1168,14 +1214,19 @@ function previewReceipt(orderId, bundle) { return receiptGallery(orderId, bundle
 /** Preview Receipt: all receipts of an order with their type, amount and time; each one opens full size or downloads. */
 function receiptGallery(orderId, bundle) {
   const m = openModal({ title: 'Receipts', size: 'xl', body: '<p role="status" class="p-6 text-center text-sm text-slate-600">Loading receipts…</p>',
-    footer: '<button type="button" class="btn btn-primary" data-close>Close</button>' });
+    footer: attachmentButton(orderId) + '<button type="button" class="btn btn-primary" data-close>Close</button>' });
   $('[data-close]', m.el).onclick = () => m.close();
+  const add = $('[data-order-attach]', m.el);
+  if (add) add.onclick = () => attachScreenshots(orderId, updated => {
+    if (bundle?.order) Object.assign(bundle.order, updated.order);
+    m.close(); receiptGallery(orderId, updated);
+  });
   const ready = bundle && bundle.order && Array.isArray(bundle.order.receipts) ? Promise.resolve(bundle) : Api.authed('getOrder', orderId);
   ready.then(b => {
     if (!m.el.isConnected) return;
     const o = b.order, list = o.receipts || [], cache = [];
     $('.m-title', m.el).textContent = `Receipts · ${o.invoiceNo}`;
-    if (!list.length) { m.body.innerHTML = '<p class="p-6 text-center text-sm text-slate-600">This order has no receipts yet. Add one when you record a payment or a refund.</p>'; return; }
+    if (!list.length) { m.body.innerHTML = '<p class="p-6 text-center text-sm text-slate-600">This order has no receipts yet. Upload a screenshot to start the gallery.</p>'; return; }
     m.body.innerHTML = `<p class="mb-3 text-sm text-slate-600">${plural(list.length, 'receipt')} for <b>${h(o.minerName)}</b>, oldest first. Click a picture to open it full size. Download saves a copy on this device, in the image save folder chosen in Settings.</p>
       <ol class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">${list.map((r, i) => `<li class="flex flex-col overflow-hidden rounded-lg border border-slate-200 bg-white" data-rc="${i}">
         <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50 px-3 py-2 text-sm">
@@ -1883,6 +1934,8 @@ function renderOrderList() {
     if (refundBtn) { const order = (S.orders || []).find(o => o.orderId === refundBtn.dataset.processRefund); if (order) refundEditor(null, order, 'Overpayment Refund'); return; }
     const pageBtn = e.target.closest('[data-page]');
     if (pageBtn) { S.ordersPage = +pageBtn.dataset.page; renderOrderList(); $('#o-list').scrollIntoView({ block: 'start', behavior: 'smooth' }); return; }
+    const add = e.target.closest('[data-order-attach]');
+    if (add) return attachScreenshots(add.dataset.orderAttach);
     const receipt = e.target.closest('[data-order-receipt]');
     if (receipt) return previewReceipt(receipt.dataset.orderReceipt);
     const details = e.target.closest('[data-order-details]');
@@ -1920,7 +1973,7 @@ function renderOrderList() {
       <td class="td whitespace-nowrap text-right font-semibold text-sky-800">${refundedTotalOf(o) > 0 ? money(refundedTotalOf(o)) : ''}</td>
       <td class="td whitespace-nowrap">${payBadge(o)}${late ? ` <span class="badge bg-rose-600 text-white" title="${plural(late, 'day')} past the due date">Overdue · ${late} d</span>` : ''}
         ${overpaymentPending(o) ? `<div class="mt-1 text-xs font-semibold text-amber-800">${money(overpaymentPending(o))} to refund</div>` : ''}
-        ${processRefund(o, 'mt-1')}
+        ${processRefund(o, 'mt-1')} ${attachmentButton(o.orderId)}
         ${receiptCountOf(o) ? `<button type="button" class="mt-1 flex items-center text-xs font-semibold text-brand-700 hover:underline" data-order-receipt="${h(o.orderId)}" title="Preview receipts for ${h(o.invoiceNo)}">${receiptButtonLabel(o)}</button>` : ''}</td><td class="td">${fulfillmentControl(o)}</td></tr>`; }).join('')}</tbody>
     <tfoot class="bg-slate-50 text-sm font-semibold"><tr><td class="td" colspan="4">${plural(rows.length, 'order')}${tile[0] === 'waitingRefund' ? ` · ${money(rows.reduce((s, o) => s + overpaymentPending(o), 0))} to refund` : ''}</td>
       <td class="td text-right">${money(sum('total'))}</td><td class="td text-right">${money(sum('amountPaid'))}</td><td class="td text-right">${money(sum('balance'))}</td>
@@ -1944,7 +1997,7 @@ function mobileOrderCards(rows, shipping = false, extra = () => '') {
       <dl class="grid grid-cols-3 gap-2 text-sm">${shipping ? cell('Shipping fee', o.shippingFee) + cell('Collected', paid) + cell('Shipping due', num(o.shippingFee) - paid)
         : cell('Total', o.total) + cell('Paid', paid) + cell('Balance', o.balance)}</dl>
       ${shipping ? '' : `<div class="flex flex-wrap items-center justify-between gap-2">
-        ${fulfillmentControl(o)}${extra(o, '')}
+        ${fulfillmentControl(o)}${extra(o, '')} ${attachmentButton(o.orderId)}
         ${receiptCountOf(o) ? `<button type="button" class="btn btn-secondary btn-sm" data-order-receipt="${h(o.orderId)}">${receiptButtonLabel(o)}</button>` : ''}</div>`}
     </div>`;
   }).join('')}</div>`;
@@ -2070,8 +2123,8 @@ function drawOrder(m, b) {
         <button class="btn btn-primary" data-busy="Saving…" data-w>Add payment</button>
       </div><p id="p-refund-hint" class="mt-2 text-sm font-medium text-amber-800 empty:hidden" aria-live="polite"></p>
       <div class="mt-3"><label for="p-receipt" class="label">Payment receipt <span class="font-normal text-slate-400">(optional)</span></label>
-        <input id="p-receipt" type="file" accept="image/png,image/jpeg,image/webp" class="block w-full text-sm">
-        <p class="mt-1 text-xs text-slate-600">Saved in your store’s Google Drive folder and added to this order’s receipts.</p>
+        <input id="p-receipt" type="file" multiple data-order-images accept="image/png,image/jpeg,image/webp" class="block w-full text-sm">
+        <p class="mt-1 text-xs text-slate-600">Choose up to 3 images, 4 MB each. They will appear in this order’s receipts.</p>
         <img id="p-thumb" alt="Selected payment receipt" class="mt-2 hidden max-h-32 rounded-lg border border-slate-200 bg-white object-contain"></div></form>` : ''}`;
   m.setFooter(`<button class="btn btn-danger" data-delete data-w>Delete Order</button>${o.orderStatus !== 'Cancelled' ? '<button class="btn btn-danger mr-auto" data-cancel data-w>Cancel order</button><button class="btn btn-secondary" data-edit data-w>Edit order</button>' : ''}
     <button class="btn btn-secondary" data-close>Close</button><button class="btn btn-primary" data-inv>Print invoice</button>`);
@@ -2097,19 +2150,14 @@ function drawOrder(m, b) {
     };
     if (exact) exact.onclick = () => { amtInput.value = o.balance; amtInput.oninput(); methInput.focus(); };
     const file = $('#p-receipt', pf), thumb = $('#p-thumb', pf);
-    let reading = null;
-    file.onchange = () => {
-      thumb.classList.add('hidden');
-      reading = file.files.length ? receiptImageOf(file).then(data => { thumb.src = data; thumb.classList.remove('hidden'); return data; })
-        .catch(err => { file.value = ''; reading = null; toast(err && err.message ? err.message : 'This file cannot be read as a picture.', 'error'); return ''; }) : null;
-    };
+    previewFirstImage(file, thumb);
     pf.onsubmit = e => {
       e.preventDefault();
       const amt = round2(num(amtInput.value));
-      const send = Promise.resolve(reading).then(picture => Api.authed('addPayment', o.orderId,
-        { amount: amt, method: methInput.value, date: $('#p-date', pf).value, receipt: picture || undefined }));
+      const send = saveWithReceipt(file, true, 'addPayment', [o.orderId],
+        { amount: amt, method: methInput.value, date: $('#p-date', pf).value });
       busy($('button[data-busy]', pf), send.then(nb => {
-        toast(`Payment of ${money(amt)} recorded${reading ? ' with its receipt' : ''}`); refreshPaymentDetails(m, nb);
+        toast(`Payment of ${money(amt)} recorded${file.files.length ? ' with receipts' : ''}`); refreshPaymentDetails(m, nb);
       }).catch(showErr));
     };
   }
@@ -2160,8 +2208,8 @@ function refundEditor(parent, order, preferType) {
         <div class="col-span-2 sm:col-span-1"><label class="label" for="refund-note">Reason / note <span class="font-normal text-slate-400">(optional)</span></label><input class="input" id="refund-note" maxlength="300" placeholder="e.g. Damaged item"></div>
       </div>
       <div class="rounded-lg border border-slate-200 bg-slate-50 p-3"><label for="refund-receipt" class="label">Refund receipt screenshot <span class="font-normal text-slate-400">(optional, recommended)</span></label>
-        <input id="refund-receipt" type="file" accept="image/png,image/jpeg,image/webp" class="block w-full text-sm">
-        <p class="mt-1 text-xs text-slate-600">Saved in your store's Google Drive folder, linked to this refund and added to the order’s receipts.</p>
+        <input id="refund-receipt" type="file" multiple data-order-images accept="image/png,image/jpeg,image/webp" class="block w-full text-sm">
+        <p class="mt-1 text-xs text-slate-600">Choose up to 3 images, 4 MB each. They will be linked to this refund.</p>
         <img id="refund-thumb" alt="Selected refund receipt" class="mt-2 hidden max-h-40 rounded-lg border border-slate-200 bg-white object-contain"></div>
       <p class="text-xs text-slate-500">The refund is recorded as an expense: it lowers Cash on hand and Net Income.</p>
     </form>`, footer: '<button type="button" class="btn btn-secondary" data-close>Cancel</button><button type="submit" class="btn btn-primary" form="refund-form" data-save data-busy="Saving…" data-w>Record refund</button>' });
@@ -2176,23 +2224,16 @@ function refundEditor(parent, order, preferType) {
       : `Returns part of the payment, up to ${money(refundable)} (for example a damaged or missing item).`;
   };
   $$('[data-rt]', modal.body).forEach(b => b.onclick = () => { st.type = b.dataset.rt; draw(); if (st.type === 'Partial Refund') amount.focus(); });
-  file.onchange = () => {
-    st.picture = ''; thumb.classList.add('hidden');
-    const f = file.files[0]; if (!f) { st.reading = null; return; }
-    const read = ['image/png', 'image/jpeg', 'image/webp'].includes(f.type) && f.size <= 1.5 * 1024 * 1024 ? readReceipt(file) : resizeImage(f, 2000);
-    st.reading = read.then(data => { st.picture = data; thumb.src = data; thumb.classList.remove('hidden'); return data; })
-      .catch(e => { file.value = ''; st.picture = ''; throw new Error(e && e.message ? e.message : 'This file cannot be read as a picture.'); });
-    st.reading.catch(e => toast(e.message, 'error'));
-  };
+  previewFirstImage(file, thumb);
   $('[data-close]', modal.el).onclick = () => modal.close();
   $('#refund-form', modal.body).onsubmit = e => {
     e.preventDefault();
     const value = round2(num(amount.value));
     if (!(value > 0) || value > refundable + 0.004) { amount.focus(); return toast(`Enter an amount from ${money(0.01)} to ${money(refundable)}.`, 'error'); }
     if (!$('#refund-method', modal.body).value) { $('#refund-method', modal.body).focus(); return toast('Choose the refund method.', 'error'); }
-    const send = () => Promise.resolve(file.files.length ? st.reading : null).then(() => Api.authed('recordRefund', order.orderId, {
+    const send = () => saveWithReceipt(file, true, 'recordRefund', [order.orderId], {
       type: st.type, amount: value, method: $('#refund-method', modal.body).value, date: $('#refund-date', modal.body).value,
-      note: $('#refund-note', modal.body).value.trim(), receipt: st.picture || undefined, expectedRefundable: refundable }));
+      note: $('#refund-note', modal.body).value.trim(), expectedRefundable: refundable });
     busy($('[data-save]', modal.el), send().then(bundle => {
       modal.close(); toast(`${st.type} of ${money(value)} recorded`);
       if (parent && parent.el.isConnected) refreshPaymentDetails(parent, bundle);
@@ -3441,8 +3482,11 @@ function renewEditor(u) {
     $$('[data-from]', m.el).forEach(b => b.classList.toggle('active', b.dataset.from === st.from));
     $('#rn-prev', m.el).innerHTML = `New period: <b>${fmtDate(base)}</b> to <b>${fmtDate(end)}</b> (${plural(p.durationDays, 'day')}). The store ${s.status === 'Active' ? 'stays' : 'becomes'} active${s.status === 'Suspended' ? ' and is no longer suspended' : ''}.`;
   };
-  const useDisc = () => !!($('#rn-disc', m.el) && $('#rn-disc', m.el).checked);
-  const fillAmount = () => { $('#rn-amt', m.el).value = useDisc() ? discountedPrice(plan().price, s.discount) : plan().price; };
+  const useDisc = () => !!discountForPlan(s.discount, st.planId) && !!($('#rn-disc', m.el) && $('#rn-disc', m.el).checked);
+  const fillAmount = () => {
+    const cb = $('#rn-disc', m.el);
+    if (cb) cb.closest('label').classList.toggle('hidden', !discountForPlan(s.discount, st.planId));
+    $('#rn-amt', m.el).value = useDisc() ? discountedPrice(plan().price, s.discount) : plan().price; };
   $('#rn-plan', m.el).onchange = e => { st.planId = e.target.value; fillAmount(); draw(); };
   if ($('#rn-disc', m.el)) $('#rn-disc', m.el).onchange = fillAmount;
   $$('[data-from]', m.el).forEach(b => b.onclick = () => { st.from = b.dataset.from; draw(); });
@@ -3701,6 +3745,11 @@ function manageStore(u) {
             <div><label class="label" for="md-value">Value</label><input id="md-value" type="number" min="0" step="0.01" class="input" value="${s.discount ? h(s.discount.value) : ''}" placeholder="e.g. 10"></div>
             <div class="col-span-2 sm:col-span-1"><label class="label" for="md-dur">Applies</label><select id="md-dur" class="input">${[['One-Time', 'Next renewal only'], ['Recurring', 'Every renewal']].map(([k, l]) => `<option value="${k}" ${(s.discount ? s.discount.duration : 'One-Time') === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
           </div>
+          <fieldset id="md-scope" class="space-y-2"><legend class="label">Eligible plans</legend>
+            <label class="mr-3"><input type="radio" name="md-scope" value="ALL" ${!s.discount || !s.discount.applicablePlans || s.discount.applicablePlans === 'ALL' ? 'checked' : ''}> All plans</label>
+            <label><input type="radio" name="md-scope" value="specific" ${s.discount && s.discount.applicablePlans && s.discount.applicablePlans !== 'ALL' ? 'checked' : ''}> Specific plans</label>
+            <div id="md-plan-options" class="flex flex-wrap gap-3">${S.admin.plans.map(p => `<label><input type="checkbox" data-discount-plan value="${h(p.planId)}" ${s.discount && s.discount.applicablePlans?.split(',').includes(p.planId) ? 'checked' : ''}> ${h(p.planName)}</label>`).join('')}</div>
+          </fieldset>
           <p id="md-prev" class="text-xs text-slate-600"></p>
           <div class="flex justify-end"><button class="btn btn-secondary btn-sm" data-busy="Saving…">Save discount</button></div>
         </form>
@@ -3724,20 +3773,27 @@ function manageStore(u) {
   $('[data-renew]', m.el).onclick = () => { m.close(); renewEditor(u); };
   /* discount: preview what the store would pay for its plan, then save */
   const dType = $('#md-type', m.el), dValue = $('#md-value', m.el), dDur = $('#md-dur', m.el);
+  const scope = () => $('#md-scope input:checked', m.el)?.value === 'ALL' ? 'ALL'
+    : $$('[data-discount-plan]:checked', m.el).map(cb => cb.value).join(',');
   const previewDiscount = () => {
     const none = dType.value === 'None';
-    dValue.disabled = dDur.disabled = none;
+    dValue.disabled = dDur.disabled = $('#md-scope', m.el).disabled = none;
+    $('#md-plan-options', m.el).classList.toggle('hidden', scope() === 'ALL');
     const plan = S.admin.plans.find(p => p.planId === s.planId) || S.admin.plans.find(p => p.status === 'Active');
     const d = none ? null : { type: dType.value, value: num(dValue.value), duration: dDur.value };
     $('#md-prev', m.el).innerHTML = none ? 'No discount: the store pays the plan price.'
       : !(num(dValue.value) > 0) ? 'Enter the discount value.'
+      : !scope() ? 'Choose at least one eligible plan.'
+      : plan && scope() !== 'ALL' && !scope().split(',').includes(plan.planId) ? `${h(plan.planName)} stays at ${money(plan.price)}.`
       : plan ? `${h(plan.planName)}: <s>${money(plan.price)}</s> → <b>${money(discountedPrice(plan.price, d))}</b> · ${dDur.value === 'Recurring' ? 'on every renewal' : 'on the next renewal only, then removed'}.` : '';
   };
+  $('#md-scope', m.el).onchange = previewDiscount;
   dType.onchange = dValue.oninput = dDur.onchange = previewDiscount;
   previewDiscount();
   $('#md', m.el).onsubmit = e => {
     e.preventDefault();
-    const d = { type: dType.value, value: num(dValue.value), duration: dDur.value };
+    const d = { type: dType.value, value: num(dValue.value), duration: dDur.value, applicablePlans: scope() };
+    if (d.type !== 'None' && !d.applicablePlans) return toast('Choose at least one eligible plan.', 'error');
     if (d.type !== 'None' && !(d.value > 0)) { dValue.focus(); return toast('Enter a discount greater than 0.', 'error'); }
     if (d.type === 'Percentage' && d.value > 100) { dValue.focus(); return toast('A percentage can be at most 100.', 'error'); }
     busy($('#md button[data-busy]', m.el), Api.authed('adminSetDiscount', u.userId, d).then(nu => {
