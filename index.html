@@ -101,6 +101,7 @@
     .m-x { flex: none; }
     .card .btn { min-width: 0; white-space: normal; }
     .mobile-nav .nav-btn { flex: 1 1 0; min-width: 0; padding: .5rem .2rem; font-size: .75rem; white-space: normal; }
+    .mobile-nav:has(.nav-btn:nth-child(6)) .nav-btn { flex: 0 0 auto; padding: .5rem .65rem; white-space: nowrap; }   /* admin: 7 tabs scroll sideways */
   }
 
   /* ---------- invoice (plain CSS so print output does not depend on Tailwind) ---------- */
@@ -386,6 +387,7 @@ function openModal({ title, body = '', footer = '', size = 'md', onClose, before
       modalStack.splice(i, 1);
       wrap.remove();
       if (!modalStack.length && restoreModalScroll) document.body.classList.remove('overflow-hidden');
+      if (!modalStack.length) Nav.modalsClosed();
       if (onClose) onClose();
       if (wasTop) {
         const next = modalStack[modalStack.length - 1];
@@ -400,9 +402,63 @@ function openModal({ title, body = '', footer = '', size = 'md', onClose, before
   if (!modalStack.length) restoreModalScroll = !document.body.classList.contains('overflow-hidden');
   document.body.classList.add('overflow-hidden');
   modalStack.push(m);
+  Nav.modalOpened();
   $('.m-x', wrap).focus({ preventScroll: true });
   return m;
 }
+
+/* ---------- Back button (browser, Android back key / gesture) ----------
+ * Every tab change adds a history entry, and open modals add one "guard" entry, so Back closes the top modal
+ * or returns to the previous tab. Only the first screen after login is the root entry: Back there leaves the app.
+ * Closing a modal with its own buttons takes the guard entry back out (history.back(), which is asynchronous:
+ * entries pushed meanwhile wait in `queue` until that step has happened). */
+const Nav = {
+  ready: false, guard: false, skip: 0, queue: [], sid: '',
+  run(fn) { if (this.skip) this.queue.push(fn); else fn(); },
+  flush() { while (!this.skip && this.queue.length) this.queue.shift()(); },
+  entry(extra) { return Object.assign({ mb: 1, sid: this.sid, view: S.view }, extra || {}); },
+  /** After login, impersonation or its end: this screen is the root (Back from here leaves the app).
+   *  Each root starts a new `sid`; entries left from an earlier login are skipped when Back reaches them. */
+  root(view) {
+    this.ready = true;
+    this.run(() => {
+      this.sid = Math.random().toString(36).slice(2); this.guard = false;
+      try { history.replaceState(this.entry({ view, root: true }), ''); } catch (e) { this.ready = false; }
+    });
+  },
+  stop() { this.ready = false; this.guard = false; this.queue = []; },
+  view(view) { if (this.ready) this.run(() => history.pushState(this.entry({ view }), '')); },
+  modalOpened() {
+    if (!this.ready) return;
+    this.run(() => { if (!this.guard && modalStack.length) { history.pushState(this.entry({ modal: true }), ''); this.guard = true; } });
+  },
+  modalsClosed() {
+    if (!this.ready) return;
+    this.run(() => { if (this.guard && !modalStack.length) { this.guard = false; this.skip++; history.back(); } });
+  }
+};
+window.addEventListener('popstate', e => {
+  const st = e.state || {};
+  if (Nav.skip > 0) {                                     // the step back that removed a closed modal's guard entry
+    Nav.skip--;
+    Nav.guard = !!st.modal && st.sid === Nav.sid;
+    if (Nav.guard && !modalStack.length) { history.replaceState(Nav.entry(), ''); Nav.guard = false; }
+    Nav.flush();
+    return;
+  }
+  if (!Nav.ready || !Session.user) return;
+  if (st.mb && st.sid !== Nav.sid) { history.back(); return; }   // left from an earlier login: keep going back
+  Nav.guard = !!st.modal;
+  if (modalStack.length && !st.modal) {                    // Back with a modal open: close the top one (it may ask first)
+    Promise.resolve(modalStack[modalStack.length - 1].dismiss()).finally(() => {
+      if (modalStack.length && !Nav.guard) { history.pushState(Nav.entry({ modal: true }), ''); Nav.guard = true; }
+      else if (!modalStack.length && Nav.guard) { Nav.guard = false; Nav.skip++; history.back(); }
+    });
+    return;
+  }
+  if (st.modal && !modalStack.length) { history.replaceState(Nav.entry({ view: st.view || S.view }), ''); Nav.guard = false; }
+  if (st.view && st.view !== S.view) go(st.view, true);
+});
 function closeAllModals() { while (modalStack.length) modalStack[modalStack.length - 1].close(); }
 document.addEventListener('keydown', e => {
   if (document.body.classList.contains('api-loading')) {
@@ -511,7 +567,10 @@ const App = {
   },
   enter() {
     renderShell();
-    go(Session.user.role === 'Admin' ? 'admin' : 'orders');
+    const first = Session.user.role === 'Admin' ? 'admin' : 'orders';
+    S.view = '';
+    Nav.root(first);
+    go(first);
     const s = S.sub;
     if (s && !S.warned) {
       S.warned = true;
@@ -523,7 +582,7 @@ const App = {
 };
 
 const NAV_CLIENT = [['orders', 'Orders'], ['inventory', 'Inventory'], ['finance', 'Finances'], ['settings', 'Settings']];
-const NAV_ADMIN = [['admin', 'Stores'], ['renewals', 'Renewals'], ['plans', 'Plans'], ['adminSettings', 'Settings'], ['perf', 'Performance'], ['settings', 'Account']];
+const NAV_ADMIN = [['admin', 'Stores'], ['renewals', 'Renewals'], ['expenses', 'Expenses'], ['plans', 'Plans'], ['adminSettings', 'Settings'], ['perf', 'Performance'], ['settings', 'Account']];
 
 /* ---------- subscription helpers (store side) ---------- */
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
@@ -733,7 +792,7 @@ function renderShell() {
   $('#logout').onclick = () => {
     if (Session.imp) return exitImpersonation();
     Api.call('logout', Session.token).catch(() => {}); Session.clear(); LS.del('mybizz_admin_session');
-    Object.assign(S, { draft: null, orders: null, fin: null, admin: null, sub: null, plans: [], warned: false, settings: {}, products: [], renewalReq: null, renew: null, pendingRenewals: 0 });
+    Object.assign(S, { draft: null, orders: null, fin: null, admin: null, sub: null, plans: [], warned: false, settings: {}, products: [], renewalReq: null, renew: null, pendingRenewals: 0, exp: null });
     document.body.classList.remove('locked');
     renderLogin('You are logged out.');
   };
@@ -771,14 +830,16 @@ function watchRenewals() {
   if (!S.renewalVisHook) { S.renewalVisHook = true; document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && Session.user && Session.user.role === 'Admin' && !Session.imp) check(); }); }
   setTimeout(() => { S.renewalWatchStarted = true; }, 5000);
 }
-function go(view) {
+/** Shows a tab. A different tab adds a history entry (Back returns here); fromHistory = it came from Back/Forward. */
+function go(view, fromHistory) {
   fundsChartObserver?.disconnect();
   fundsChartObserver = null;
+  if (!fromHistory && S.view && view !== S.view) Nav.view(view);
   S.view = view;
   $$('[data-nav]').forEach(b => b.classList.toggle('active', b.dataset.nav === view));
   const v = $('#view'); v.innerHTML = '';
   ({ orders: viewOrders, inventory: viewInventory, finance: viewFinance, settings: viewSettings,
-     admin: viewAdmin, renewals: viewRenewals, plans: viewPlans, adminSettings: viewAdminSettings, perf: viewPerformance }[view] || viewOrders)(v);
+     admin: viewAdmin, renewals: viewRenewals, expenses: viewExpenses, plans: viewPlans, adminSettings: viewAdminSettings, perf: viewPerformance }[view] || viewOrders)(v);
   if ($('#renewal-alert')) setRenewalBadge(S.pendingRenewals || 0);
   window.scrollTo(0, 0);
 }
@@ -787,6 +848,7 @@ function go(view) {
  * LOGIN / REGISTER
  * ===================================================================== */
 function renderLogin(msg) {
+  Nav.stop();
   const cfg = S.publicCfg || {}, canRegister = cfg.allowRegistration !== false && cfg.setUp !== false;
   $('#app').innerHTML = `
   <div class="flex min-h-screen items-center justify-center p-4">
@@ -874,7 +936,7 @@ function startSession(res) {
 
 /* ---------- admin "Login as Client" ---------- */
 function resetViewState() {
-  Object.assign(S, { draft: null, orders: null, ordersFilter: null, fin: null, finRange: null, finHiddenMethods: new Set(), admin: null, sub: null, plans: [], renewal: {}, settings: {}, products: [], invoiceLogo: null, renewalReq: null, renew: null, pendingRenewals: 0 });
+  Object.assign(S, { draft: null, orders: null, ordersFilter: null, fin: null, finRange: null, finHiddenMethods: new Set(), admin: null, sub: null, plans: [], renewal: {}, settings: {}, products: [], invoiceLogo: null, renewalReq: null, renew: null, pendingRenewals: 0, exp: null });
   document.body.classList.remove('locked');
 }
 /** Opens a store's dashboard as the admin. The admin session is kept aside and restored by exitImpersonation(). */
@@ -3271,6 +3333,124 @@ function rejectRenewal(r) {
   $('[data-reject]', m.el).onclick = e => busy(e.currentTarget, Api.authed('adminReviewRenewal', r.requestId, { action: 'reject', note: note.value.trim() })
     .then(() => { m.close(); toast('Payment rejected. The store can send new proof.'); return loadRenewals(); })
     .catch(err => { showErr(err); if (err.code === 'ALREADY_REVIEWED') { m.close(); loadRenewals(); } }));
+}
+
+/* ---------- Admin expenses (what running MyBizz costs) vs. subscription revenue ---------- */
+const EXPENSE_METHODS = ['GCash', 'Maya', 'Bank Transfer', 'Credit Card', 'Debit Card', 'PayPal', 'Cash', 'Other'];
+function expenseRange(key) {
+  const t = businessToday(), y = +t.slice(0, 4), m = +t.slice(5, 7);
+  const first = (yy, mm) => `${yy}-${String(mm).padStart(2, '0')}-01`;
+  const last = (yy, mm) => addDays(mm === 12 ? first(yy + 1, 1) : first(yy, mm + 1), -1);
+  if (key === 'month') return { from: first(y, m), to: last(y, m) };
+  if (key === 'last') { const ly = m === 1 ? y - 1 : y, lm = m === 1 ? 12 : m - 1; return { from: first(ly, lm), to: last(ly, lm) }; }
+  if (key === 'year') return { from: `${y}-01-01`, to: `${y}-12-31` };
+  return { from: '', to: '' };
+}
+function viewExpenses(v) {
+  const X = S.exp || (S.exp = Object.assign({ range: 'month', category: '', data: null }, expenseRange('month')));
+  v.innerHTML = `
+  <div class="mb-4 flex flex-wrap items-end justify-between gap-3">
+    <div><h1 class="text-xl font-bold">Expenses</h1>
+      <p class="text-sm text-slate-500">What running MyBizz costs (hosting, AI tools, domain, marketing…) against subscription revenue.</p></div>
+    <button class="btn btn-primary w-full sm:w-auto" id="ex-add">+ Add expense</button>
+  </div>
+  <div class="card mb-4 p-4"><div class="grid grid-cols-2 gap-3 md:grid-cols-[auto_1fr_1fr_1fr] md:items-end">
+    <div class="col-span-2 md:col-span-1"><span class="label">Period</span><div class="flex overflow-x-auto rounded-lg bg-slate-100 p-1">${[['month', 'This month'], ['last', 'Last month'], ['year', 'This year'], ['all', 'All time']].map(([k, l]) => `<button class="seg whitespace-nowrap ${X.range === k ? 'active' : ''}" data-xr="${k}">${l}</button>`).join('')}</div></div>
+    <div><label class="label" for="ex-from">From</label><input id="ex-from" type="date" class="input" value="${h(X.from)}"></div>
+    <div><label class="label" for="ex-to">To</label><input id="ex-to" type="date" class="input" value="${h(X.to)}"></div>
+    <div class="col-span-2 md:col-span-1"><label class="label" for="ex-cat">Category</label><select id="ex-cat" class="input"><option value="">All categories</option></select></div>
+  </div></div>
+  <div id="ex-body"><div class="p-8 text-center text-sm text-slate-500">Loading…</div></div>`;
+  $$('[data-xr]', v).forEach(b => b.onclick = () => { Object.assign(X, { range: b.dataset.xr }, expenseRange(b.dataset.xr)); go('expenses'); });
+  const from = $('#ex-from', v), to = $('#ex-to', v);
+  from.onchange = to.onchange = () => { Object.assign(X, { range: 'custom', from: from.value, to: to.value }); $$('[data-xr]', v).forEach(b => b.classList.remove('active')); loadExpenses(); };
+  $('#ex-cat', v).onchange = e => { X.category = e.target.value; loadExpenses(); };
+  $('#ex-add', v).onclick = () => expenseEditor(null);
+  if (X.data) renderExpenses();
+  loadExpenses();
+}
+function loadExpenses() {
+  const X = S.exp, ask = { from: X.from, to: X.to, category: X.category }, key = JSON.stringify(ask);
+  X.asked = key;
+  return Api.authed('adminExpenses', ask).then(d => { if (X.asked !== key) return; X.data = d; renderExpenses(); })
+    .catch(e => { showErr(e); const b = $('#ex-body'); if (b && !X.data) b.innerHTML = `<div class="p-8 text-center text-sm text-rose-600">${h(e.message)}</div>`; });
+}
+function renderExpenses() {
+  const box = $('#ex-body'), X = S.exp; if (!box || !X.data) return;
+  const d = X.data, s = d.summary, a = d.allTime;
+  const sel = $('#ex-cat');
+  if (sel) sel.innerHTML = '<option value="">All categories</option>' + d.categories.map(c => `<option ${c === X.category ? 'selected' : ''}>${h(c)}</option>`).join('');
+  const periodLabel = d.from || d.to ? `${d.from ? fmtDate(d.from) : 'the start'} to ${d.to ? fmtDate(d.to) : 'today'}` : 'all time';
+  const marginText = m => m === null ? 'no revenue yet' : `${m}% margin`;
+  const maxCat = Math.max(1, ...d.byCategory.map(c => c.amount));
+  const maxMo = Math.max(1, ...d.byMonth.map(m => Math.max(m.revenue, m.expenses)));
+  box.innerHTML = `
+  <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+    ${statCard('Subscription revenue', money(s.revenue), 'teal', `Renewals recorded, ${h(periodLabel)}`)}
+    ${statCard('Admin expenses', money(s.expenses), 'rose', `${plural(d.byCategory.reduce((n, c) => n + c.count, 0), 'expense')}${d.category ? ` · showing ${h(d.category)} only below` : ''}`)}
+    ${statCard('Net SaaS profit', `<span class="${s.net < 0 ? 'text-rose-700' : 'text-emerald-700'}">${s.net < 0 ? '−' : ''}${money(Math.abs(s.net))}</span>`, s.net < 0 ? 'rose' : 'green', marginText(s.margin))}
+  </div>
+  <p class="mt-2 text-xs text-slate-500">All time: revenue ${money(a.revenue)} − expenses ${money(a.expenses)} = <b class="${a.net < 0 ? 'text-rose-700' : 'text-emerald-700'}">${a.net < 0 ? '−' : ''}${money(Math.abs(a.net))}</b> (${marginText(a.margin)}).</p>
+  <div class="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
+    <div class="card"><div class="card-h"><span class="card-t">By category</span></div><div class="space-y-2 p-4">
+      ${d.byCategory.length ? d.byCategory.map(c => `<button type="button" class="block w-full text-left" data-xcat="${h(c.category)}" title="Show only ${h(c.category)}">
+        <div class="flex justify-between gap-2 text-sm"><span class="${X.category === c.category ? 'font-semibold text-brand-700' : ''}">${h(c.category)} <span class="text-xs text-slate-500">(${c.count})</span></span><span class="font-semibold">${money(c.amount)}</span></div>
+        <div class="mt-1 h-2 rounded-full bg-slate-100"><div class="h-2 rounded-full bg-rose-400" style="width:${Math.max(2, c.amount / maxCat * 100)}%"></div></div></button>`).join('')
+        : '<p class="py-4 text-center text-sm text-slate-500">No expenses in this period.</p>'}
+    </div></div>
+    <div class="card"><div class="card-h"><span class="card-t">Revenue vs. expenses by month</span><span class="flex gap-3 text-xs text-slate-500"><span><i class="mr-1 inline-block h-2 w-2 rounded-sm bg-brand-500"></i>Revenue</span><span><i class="mr-1 inline-block h-2 w-2 rounded-sm bg-rose-400"></i>Expenses</span></span></div>
+      <div class="p-4">${d.byMonth.length ? `<div class="flex h-40 items-end gap-2 overflow-x-auto">${d.byMonth.map(m => `<div class="flex h-full min-w-[2.5rem] flex-1 flex-col justify-end" title="${h(m.month)}: revenue ${money(m.revenue)}, expenses ${money(m.expenses)}, net ${money(m.net)}">
+          <div class="flex h-full items-end justify-center gap-0.5"><div class="w-1/2 rounded-t bg-brand-500" style="height:${m.revenue / maxMo * 100}%"></div><div class="w-1/2 rounded-t bg-rose-400" style="height:${m.expenses / maxMo * 100}%"></div></div>
+          <div class="mt-1 text-center text-[10px] text-slate-500">${h(m.month.slice(2).replace('-', '/'))}</div></div>`).join('')}</div>`
+        : '<p class="py-4 text-center text-sm text-slate-500">Nothing recorded in this period.</p>'}</div></div>
+  </div>
+  <div class="card mt-4 overflow-hidden">
+    <div class="card-h"><span class="card-t">${d.category ? h(d.category) + ' expenses' : 'Expenses'}</span><span class="text-sm font-semibold">${money(d.shownTotal)}</span></div>
+    ${d.expenses.length ? `<div class="overflow-x-auto"><table class="min-w-full divide-y divide-slate-100 text-sm">
+      <thead class="bg-slate-50"><tr><th class="th">Date</th><th class="th">Category</th><th class="th">Description</th><th class="th">Paid with</th><th class="th text-right">Amount</th><th class="th text-right">Actions</th></tr></thead>
+      <tbody class="divide-y divide-slate-100">${d.expenses.map(e => `<tr data-xid="${h(e.expenseId)}">
+        <td class="td whitespace-nowrap">${fmtDate(e.date)}</td><td class="td"><span class="badge bg-slate-100 text-slate-700">${h(e.category)}</span></td>
+        <td class="td"><div class="font-medium">${h(e.description)}</div>${e.notes ? `<div class="text-xs text-slate-500">${h(e.notes)}</div>` : ''}</td>
+        <td class="td whitespace-nowrap">${h(e.paymentMethod || '—')}</td><td class="td whitespace-nowrap text-right font-semibold">${money(e.amount)}</td>
+        <td class="td whitespace-nowrap text-right"><button class="btn btn-ghost btn-sm" data-xa="edit">Edit</button> <button class="btn btn-ghost btn-sm text-rose-700" data-xa="del" data-busy="">Delete</button></td></tr>`).join('')}</tbody></table></div>
+      ${d.count > d.expenses.length ? `<p class="border-t border-slate-100 px-4 py-2 text-xs text-slate-500">Showing the latest ${d.expenses.length} of ${d.count}.</p>` : ''}`
+      : `<div class="p-8 text-center text-sm text-slate-500">No expenses ${d.category ? 'in ' + h(d.category) + ' ' : ''}for ${h(periodLabel)}. Use <b>+ Add expense</b> to record one.</div>`}
+  </div>`;
+  $$('[data-xcat]', box).forEach(b => b.onclick = () => { X.category = X.category === b.dataset.xcat ? '' : b.dataset.xcat; loadExpenses(); });
+  $$('[data-xa]', box).forEach(b => b.onclick = async () => {
+    const e = d.expenses.find(x => x.expenseId === b.closest('[data-xid]').dataset.xid);
+    if (b.dataset.xa === 'edit') return expenseEditor(e);
+    if (!(await confirmBox('Delete this expense?', `<b>${h(e.description)}</b> · ${h(e.category)} · ${money(e.amount)} on ${fmtDate(e.date)}. It is removed from Admin_Expenses and the totals.`, 'Delete', true))) return;
+    busy(b, Api.authed('adminDeleteExpense', e.expenseId).then(() => { toast('Expense deleted'); return loadExpenses(); }).catch(showErr));
+  });
+}
+function expenseEditor(e) {
+  const X = S.exp, cats = (X.data && X.data.categories) || ['Hosting', 'AI Tools', 'Domain', 'Marketing', 'Other'];
+  const m = openModal({ title: e ? 'Edit expense' : 'Add expense', size: 'md',
+    body: `<form id="xf" class="grid grid-cols-2 gap-3">
+      <div><label class="label" for="xf-date">Date</label><input id="xf-date" type="date" class="input" required value="${h(e ? e.date : businessToday())}"></div>
+      <div><label class="label" for="xf-amt">Amount</label><input id="xf-amt" type="number" min="0.01" step="0.01" class="input" required value="${e ? h(e.amount) : ''}" placeholder="0.00"></div>
+      <div class="col-span-2"><label class="label" for="xf-cat">Category</label><input id="xf-cat" class="input" list="xf-cats" maxlength="40" required value="${h(e ? e.category : '')}" placeholder="Hosting, AI Tools, Domain, Marketing…">
+        <datalist id="xf-cats">${cats.map(c => `<option>${h(c)}</option>`).join('')}</datalist>
+        <div class="mt-1.5 flex flex-wrap gap-1">${cats.map(c => `<button type="button" class="btn btn-ghost btn-sm border border-slate-200" data-pick="${h(c)}">${h(c)}</button>`).join('')}</div></div>
+      <div class="col-span-2"><label class="label" for="xf-desc">Description</label><input id="xf-desc" class="input" maxlength="200" required value="${h(e ? e.description : '')}" placeholder="e.g. Google Workspace, November"></div>
+      <div class="col-span-2 sm:col-span-1"><label class="label" for="xf-meth">Payment method</label><input id="xf-meth" class="input" list="xf-meths" maxlength="40" value="${h(e ? e.paymentMethod : '')}" placeholder="GCash, Credit Card…">
+        <datalist id="xf-meths">${EXPENSE_METHODS.map(x => `<option>${h(x)}</option>`).join('')}</datalist></div>
+      <div class="col-span-2"><label class="label" for="xf-notes">Notes</label><textarea id="xf-notes" class="input" rows="2" maxlength="500" placeholder="Invoice no., renewal date…">${h(e ? e.notes : '')}</textarea></div>
+    </form>`,
+    footer: `<button class="btn btn-secondary" data-close>Cancel</button><button class="btn btn-primary" data-save data-busy="Saving…">${e ? 'Save changes' : 'Add expense'}</button>` });
+  $$('[data-pick]', m.el).forEach(b => b.onclick = () => { $('#xf-cat', m.el).value = b.dataset.pick; });
+  $('[data-close]', m.el).onclick = () => m.close();
+  $('#xf', m.el).onsubmit = ev => { ev.preventDefault(); $('[data-save]', m.el).click(); };
+  $('[data-save]', m.el).onclick = ev => {
+    const val = id => $(id, m.el).value.trim();
+    const d = { expenseId: e ? e.expenseId : '', date: val('#xf-date'), amount: num(val('#xf-amt')), category: val('#xf-cat'), description: val('#xf-desc'), paymentMethod: val('#xf-meth'), notes: val('#xf-notes') };
+    if (!d.date) { $('#xf-date', m.el).focus(); return toast('Enter the date.', 'error'); }
+    if (!(d.amount > 0)) { $('#xf-amt', m.el).focus(); return toast('Enter an amount greater than 0.', 'error'); }
+    if (!d.category) { $('#xf-cat', m.el).focus(); return toast('Choose or type a category.', 'error'); }
+    if (!d.description) { $('#xf-desc', m.el).focus(); return toast('Describe the expense.', 'error'); }
+    busy(ev.currentTarget, Api.authed('adminSaveExpense', d).then(() => { m.close(); toast(e ? 'Expense updated' : 'Expense added'); return loadExpenses(); }).catch(showErr));
+  };
 }
 
 /** Details, manual corrections, suspend, PIN, repair and history of one store. */
