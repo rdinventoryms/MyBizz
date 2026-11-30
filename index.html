@@ -269,6 +269,7 @@ function applyBoot(b) {
   if (b.subscription) S.sub = b.subscription;
   if (b.plans) S.plans = b.plans;
   if (b.renewal) S.renewal = b.renewal;
+  if ('renewalRequest' in b) S.renewalReq = b.renewalRequest;
   document.body.classList.toggle('locked', !!(S.sub && S.sub.locked));
 }
 /** A read started early (on page load, next to getBootstrap); takePrefetch hands it to its screen once. */
@@ -510,7 +511,7 @@ const App = {
 };
 
 const NAV_CLIENT = [['orders', 'Orders'], ['inventory', 'Inventory'], ['finance', 'Finances'], ['settings', 'Settings']];
-const NAV_ADMIN = [['admin', 'Stores'], ['plans', 'Plans'], ['adminSettings', 'Settings'], ['perf', 'Performance'], ['settings', 'Account']];
+const NAV_ADMIN = [['admin', 'Stores'], ['renewals', 'Renewals'], ['plans', 'Plans'], ['adminSettings', 'Settings'], ['perf', 'Performance'], ['settings', 'Account']];
 
 /* ---------- subscription helpers (store side) ---------- */
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
@@ -534,21 +535,24 @@ function renderSubBanner() {
   }
   if (!box) return;
   if (!s || (!s.warn && !s.locked)) { box.innerHTML = ''; return; }
-  const ended = s.status === 'Expired';
-  const msg = ended
+  const ended = s.status === 'Expired', req = S.renewalReq;
+  const pending = req && req.status === 'Pending', rejected = req && req.status === 'Rejected';
+  const msg = (ended
     ? (s.planId ? `Your ${h(s.planName)} plan ended on <b>${fmtDate(s.expiryDate)}</b>.` : 'Your account has no active plan yet.') + ' Your store is <b>read-only</b>: you can view and print your records, but you cannot add or change anything until you renew.'
-    : `Your ${h(s.planName)} plan ends <b>${dayWords(s.daysLeft)}</b> (${fmtDate(s.expiryDate)}). Renew before then to keep taking orders.`;
+    : `Your ${h(s.planName)} plan ends <b>${dayWords(s.daysLeft)}</b> (${fmtDate(s.expiryDate)}). Renew before then to keep taking orders.`)
+    + (pending ? ` <b>Your payment (ref. ${h(req.referenceNo)}) is being verified.</b> We extend your plan as soon as it is approved.`
+       : rejected ? ` <b>Your last payment proof was rejected${req.reviewNote ? ': ' + h(req.reviewNote) : ''}.</b> Please send valid proof again.` : '');
   box.innerHTML = `<div class="${ended ? 'bg-rose-600' : 'bg-amber-500'} text-white">
     <div class="mx-auto flex max-w-7xl flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5 text-sm">
       <span class="flex-1">${msg}</span>
-      <button class="btn btn-sm bg-white ${ended ? 'text-rose-700' : 'text-amber-800'} hover:bg-white/90" id="sub-renew">Renew / Pay</button>
+      <button class="btn btn-sm bg-white ${ended ? 'text-rose-700' : 'text-amber-800'} hover:bg-white/90" id="sub-renew">${pending ? 'View payment status' : 'Renew / Pay'}</button>
     </div></div>`;
   $('#sub-renew').onclick = openRenewal;
 }
 function featuresList(f) { return String(f || '').split('|').map(x => x.trim()).filter(Boolean); }
-function planCard(p, current) {
-  return `<div class="card tile p-4" data-tone="${current ? 'teal' : 'neutral'}" data-current="${current}">
-    <div class="flex items-start justify-between gap-2"><div class="font-semibold">${h(p.planName)}</div>${current ? '<span class="badge bg-brand-50 text-brand-700">Your plan</span>' : ''}</div>
+function planCard(p, current, selectable = false, selected = false) {
+  return `<div ${selectable ? `role="radio" tabindex="0" data-plan="${h(p.planId)}" aria-checked="${selected}"` : ''} class="card tile p-4 ${selectable ? 'cursor-pointer transition hover:ring-2 hover:ring-brand-200' : ''} ${selected ? 'ring-2 ring-brand-500' : ''}" data-tone="${selected || (!selectable && current) ? 'teal' : 'neutral'}" data-current="${current}">
+    <div class="flex items-start justify-between gap-2"><div class="font-semibold">${selectable ? `<span class="mr-1 inline-block h-3.5 w-3.5 rounded-full border-2 align-[-2px] ${selected ? 'border-brand-600 bg-brand-500' : 'border-slate-300'}"></span>` : ''}${h(p.planName)}</div>${current ? '<span class="badge bg-brand-50 text-brand-700">Your plan</span>' : ''}</div>
     <div class="mt-1 text-xl font-bold text-brand-700">${moneyIn(p.price, S.renewal.currency)} <span class="text-xs font-medium text-slate-500">/ ${plural(p.durationDays, 'day')}</span></div>
     <div class="text-xs text-slate-500">${p.maxProducts > 0 ? `Up to ${p.maxProducts} products` : 'Unlimited products'}</div>
     ${featuresList(p.features).length ? `<ul class="mt-2 space-y-0.5 text-xs text-slate-600">${featuresList(p.features).map(x => `<li>✓ ${h(x)}</li>`).join('')}</ul>` : ''}
@@ -561,26 +565,108 @@ function renewalHTML() {
   return `<div class="rounded-lg bg-brand-50 p-3 text-sm text-brand-800"><div class="whitespace-pre-line">${h(r.note || 'Contact us to renew your subscription.')}</div>
     ${lines.length ? `<div class="mt-2 space-y-0.5">${lines.map(x => `<div>${x}</div>`).join('')}</div>` : ''}</div>`;
 }
+const RENEWAL_TONE = { Pending: 'bg-amber-100 text-amber-800', Approved: 'bg-emerald-100 text-emerald-800', Rejected: 'bg-rose-100 text-rose-700' };
+const renewalBadge = st => `<span class="badge ${RENEWAL_TONE[st] || 'bg-slate-100 text-slate-700'}">${st === 'Pending' ? 'Being verified' : h(st)}</span>`;
+/** Renew / Pay: choose a plan, pay with the QR code or bank transfer, then send the reference number and the receipt. */
 function openRenewal() {
   const s = S.sub || {}, r = S.renewal || {};
+  const st = { planId: (S.plans.find(p => p.planId === s.planId) || S.plans[0] || {}).planId || '', list: null, picture: '' };
   const m = openModal({ title: 'Renew / Pay subscription', size: 'lg',
     body: `<div class="mb-3 text-sm text-slate-600">${s.status === 'Active'
-        ? `You are on <b>${h(s.planName)}</b> until <b>${fmtDate(s.expiryDate)}</b> (${subLabel(s)}). A renewal is added after your current period, so you never lose paid days.`
-        : `Your store is read-only right now. As soon as your payment is confirmed, everything unlocks again. Your records are safe.`}</div>
-      <div class="grid grid-cols-1 gap-4 ${r.qrUrl ? 'sm:grid-cols-[220px_1fr]' : ''}">
-        ${r.qrUrl ? `<div class="text-center"><a href="${h(r.qrUrl)}" target="_blank" rel="noopener" title="Open the QR code in full size">
-            <img src="${h(r.qrUrl)}" alt="Payment QR code" referrerpolicy="no-referrer" class="mx-auto w-full max-w-[220px] rounded-xl border border-slate-200 bg-white p-2"
-              onerror="this.closest('div').innerHTML='<p class=&quot;rounded-lg bg-amber-50 p-3 text-sm text-amber-800&quot;>The QR code could not be loaded. Use the contact details to ask for the payment details.</p>'"></a>
-          <div class="mt-1 text-xs text-slate-500">Scan to pay</div></div>` : ''}
-        <div>${renewalHTML()}</div>
-      </div>
-      ${S.plans.length ? `<div class="mt-4 text-xs font-semibold uppercase tracking-wide text-slate-500">Plans</div><div class="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2">${S.plans.map(p => planCard(p, p.planId === s.planId)).join('')}</div>` : ''}`,
-    footer: '<button class="btn btn-secondary" data-close>Close</button><button class="btn btn-primary" data-check data-busy="Checking…">I already paid: check again</button>' });
+        ? `You are on <b>${h(s.planName)}</b> until <b>${fmtDate(s.expiryDate)}</b> (${subLabel(s)}). An approved renewal is added after your current period, so you never lose paid days.`
+        : `Your store is read-only right now. Your records are safe, and everything unlocks again as soon as your payment is approved.`}</div>
+      <div id="rr-status"></div>
+      <ol class="space-y-5" id="rr-steps">
+        <li><div class="mb-2 text-sm font-semibold"><span class="mr-1 inline-grid h-5 w-5 place-items-center rounded-full bg-brand-500 text-xs text-white">1</span> Choose a plan</div>
+          ${S.plans.length ? `<div class="grid grid-cols-1 gap-3 sm:grid-cols-2" role="radiogroup" aria-label="Plans" id="rr-plans"></div>` : '<p class="text-sm text-slate-500">No plans are on sale right now. Contact us to renew.</p>'}</li>
+        <li><div class="mb-2 text-sm font-semibold"><span class="mr-1 inline-grid h-5 w-5 place-items-center rounded-full bg-brand-500 text-xs text-white">2</span> Pay <span id="rr-amount"></span> by QR code or bank transfer</div>
+          <div class="grid grid-cols-1 gap-4 ${r.qrUrl ? 'sm:grid-cols-[220px_1fr]' : ''}">
+            ${r.qrUrl ? `<div class="text-center"><a href="${h(r.qrUrl)}" target="_blank" rel="noopener" title="Open the QR code in full size">
+                <img src="${h(r.qrUrl)}" alt="Payment QR code" referrerpolicy="no-referrer" class="mx-auto w-full max-w-[220px] rounded-xl border border-slate-200 bg-white p-2"
+                  onerror="this.closest('div').innerHTML='<p class=&quot;rounded-lg bg-amber-50 p-3 text-sm text-amber-800&quot;>The QR code could not be loaded. Use the contact details to ask for the payment details.</p>'"></a>
+              <div class="mt-1 text-xs text-slate-500">Scan to pay</div></div>` : ''}
+            <div>${renewalHTML()}</div>
+          </div></li>
+        <li><div class="mb-2 text-sm font-semibold"><span class="mr-1 inline-grid h-5 w-5 place-items-center rounded-full bg-brand-500 text-xs text-white">3</span> Send your proof of payment</div>
+          <form id="rr-form" class="space-y-3 rounded-lg border border-slate-200 p-3">
+            <div><label class="label" for="rr-ref">Reference number</label>
+              <input id="rr-ref" class="input" maxlength="60" autocomplete="off" required placeholder="Shown on your GCash, Maya or bank receipt"></div>
+            <div><label class="label" for="rr-file">Transfer receipt (screenshot or photo)</label>
+              <input id="rr-file" type="file" accept="image/png,image/jpeg,image/webp" class="block w-full text-sm" required>
+              <p class="mt-1 text-xs text-slate-500">PNG, JPEG or WebP. The amount, date and reference number must be readable.</p>
+              <img id="rr-thumb" alt="Selected receipt" class="mt-2 hidden max-h-48 rounded-lg border border-slate-200 bg-white object-contain"></div>
+            <p class="text-xs text-slate-500">By sending you confirm this is a genuine receipt for this payment. Verification usually takes up to 1 business day; your plan is extended once it is approved. See the <button type="button" class="text-brand-700 underline" data-terms>Terms & Conditions</button>.</p>
+          </form></li>
+      </ol>`,
+    footer: '<button class="btn btn-secondary" data-close>Close</button><button class="btn btn-secondary" data-check data-busy="Checking…">Check status</button><button class="btn btn-primary" data-send data-busy="Sending…">Submit payment</button>' });
+  const plan = () => S.plans.find(p => p.planId === st.planId);
+  const drawPlans = () => {
+    const box = $('#rr-plans', m.el); if (!box) return;
+    box.innerHTML = S.plans.map(p => planCard(p, p.planId === s.planId, true, p.planId === st.planId)).join('');
+    $$('[data-plan]', box).forEach(c => {
+      c.onclick = () => { st.planId = c.dataset.plan; drawPlans(); };
+      c.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); c.click(); } };
+    });
+    const p = plan();
+    $('#rr-amount', m.el).innerHTML = p ? `<b>${moneyIn(p.price, r.currency)}</b>` : '';
+  };
+  const drawStatus = () => {
+    const box = $('#rr-status', m.el), list = st.list || [], last = list[0];
+    const pending = last && last.status === 'Pending';
+    $('[data-send]', m.el).classList.toggle('hidden', !!pending);
+    $('#rr-steps', m.el).classList.toggle('hidden', !!pending);
+    if (!st.list) { box.innerHTML = '<p class="mb-3 text-xs text-slate-500">Checking your earlier payments…</p>'; return; }
+    if (!last) { box.innerHTML = ''; return; }
+    const line = x => `<div class="flex flex-wrap items-center justify-between gap-2 py-1.5 text-sm"><span>${h(x.planName)} · ${moneyIn(x.amount, r.currency)} · ref. <b>${h(x.referenceNo)}</b> · ${h(String(x.submittedAt).slice(0, 16))}</span>${renewalBadge(x.status)}</div>`;
+    box.innerHTML = `<div class="mb-4 rounded-lg border ${pending ? 'border-amber-200 bg-amber-50' : last.status === 'Rejected' ? 'border-rose-200 bg-rose-50' : 'border-emerald-200 bg-emerald-50'} p-3">
+      <div class="text-sm font-semibold ${pending ? 'text-amber-900' : last.status === 'Rejected' ? 'text-rose-800' : 'text-emerald-800'}">${pending
+        ? 'Your payment is being verified. We extend your plan as soon as it is approved: no need to pay again.'
+        : last.status === 'Rejected' ? `Your last payment proof was rejected${last.reviewNote ? ': ' + h(last.reviewNote) : '.'} You can send valid proof below.`
+        : `Your last payment was approved${last.reviewedAt ? ' on ' + fmtDate(last.reviewedAt) : ''}.`}</div>
+      <div class="mt-1 divide-y divide-black/5">${list.slice(0, 3).map(line).join('')}</div></div>`;
+  };
+  drawPlans(); drawStatus();
+  if (Session.imp) { $('[data-send]', m.el).disabled = true; $('[data-send]', m.el).title = 'Admins record payments with Renew in the Admin dashboard.'; }
+  Api.authed('myRenewals').then(list => { st.list = list; S.renewalReq = list[0] || null; if (m.el.isConnected) drawStatus(); renderSubBanner(); })
+    .catch(() => { st.list = []; if (m.el.isConnected) drawStatus(); });
+  const file = $('#rr-file', m.el), thumb = $('#rr-thumb', m.el);
+  /* Small screenshots go as they are; big phone photos are shrunk (2000 px, still easy to read) so they upload fast. */
+  const pick = () => {
+    const f = file.files[0];
+    if (!f) return Promise.resolve('');
+    if (['image/png', 'image/jpeg', 'image/webp'].includes(f.type) && f.size <= 1.5 * 1024 * 1024) return readReceipt(file);
+    return resizeImage(f, 2000).then(data => {
+      if (data.length > 5.3 * 1024 * 1024) throw new Error('This picture is too large. Send a screenshot of the receipt instead.');
+      return data;
+    }, () => { throw new Error('This file cannot be read as a picture. Send a PNG or JPEG screenshot of the receipt.'); });
+  };
+  file.onchange = () => {
+    st.picture = '';
+    thumb.classList.add('hidden');
+    pick().then(data => { st.picture = data; if (data) { thumb.src = data; thumb.classList.remove('hidden'); } }).catch(e => { file.value = ''; toast(e.message, 'error'); });
+  };
+  $('[data-terms]', m.el).onclick = () => openTerms();
   $('[data-close]', m.el).onclick = () => m.close();
-  $('[data-check]', m.el).onclick = e => busy(e.currentTarget, Api.authed('getBootstrap').then(b => {
-    const was = S.sub && S.sub.locked; applyBoot(b); renderSubBanner();
-    if (!S.sub.locked) { m.close(); toast(`Active until ${fmtDate(S.sub.expiryDate)}`); if (was) go('orders'); }
-    else toast('Your payment has not been confirmed yet. Your store unlocks as soon as it is.', 'warn');
+  $('#rr-form', m.el).onsubmit = e => { e.preventDefault(); $('[data-send]', m.el).click(); };
+  $('[data-send]', m.el).onclick = e => {
+    const ref = $('#rr-ref', m.el).value.trim();
+    if (!plan()) return toast('Choose a plan.', 'error');
+    if (ref.length < 4) { $('#rr-ref', m.el).focus(); return toast('Enter the reference number of your payment.', 'error'); }
+    if (!file.files.length) { file.focus(); return toast('Upload a screenshot of your transfer receipt.', 'error'); }
+    busy(e.currentTarget, (st.picture ? Promise.resolve(st.picture) : pick())
+      .then(picture => Api.authed('submitRenewal', { planId: st.planId, referenceNo: ref, receipt: picture }))
+      .then(list => {
+        st.list = list; S.renewalReq = list[0] || null;
+        file.value = ''; st.picture = ''; thumb.classList.add('hidden'); $('#rr-ref', m.el).value = '';
+        drawStatus(); renderSubBanner();
+        toast('Payment sent for verification. We will extend your plan once it is approved.');
+      }).catch(showErr));
+  };
+  $('[data-check]', m.el).onclick = e => busy(e.currentTarget, Promise.all([Api.authed('getBootstrap'), Api.authed('myRenewals')]).then(([b, list]) => {
+    const was = S.sub && S.sub.locked, until = S.sub && S.sub.expiryDate;
+    applyBoot(b); st.list = list; S.renewalReq = list[0] || null; drawStatus(); renderSubBanner();
+    if (S.sub.expiryDate !== until || (was && !S.sub.locked)) { m.close(); toast(`Approved: active until ${fmtDate(S.sub.expiryDate)}`); if (was) go('orders'); }
+    else if (list[0] && list[0].status === 'Pending') toast('Your payment is still being verified. Your plan is extended as soon as it is approved.', 'warn');
   }).catch(showErr));
 }
 
@@ -606,7 +692,8 @@ function openTerms(onAgree) {
 
 function renderShell() {
   const u = Session.user, isAdmin = u.role === 'Admin';
-  const nav = (isAdmin ? NAV_ADMIN : NAV_CLIENT).map(([k, label]) => `<button class="nav-btn" data-nav="${k}">${label}</button>`).join('');
+  const nav = (isAdmin ? NAV_ADMIN : NAV_CLIENT).map(([k, label]) => `<button class="nav-btn" data-nav="${k}">${label}${k === 'renewals'
+    ? ' <span class="ml-1 hidden rounded-full bg-rose-600 px-1.5 py-px text-[11px] font-bold leading-4 text-white" data-badge="renewals" aria-label="renewal payments waiting"></span>' : ''}</button>`).join('');
   const name = isAdmin ? CONFIG.APP_NAME + ' Admin' : (S.settings.storeName || u.businessName);
   $('#app').innerHTML = `
     ${Session.imp ? `<div class="bg-violet-700 text-white"><div class="mx-auto flex max-w-7xl flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 text-sm">
@@ -626,6 +713,7 @@ function renderShell() {
       <nav class="mobile-nav flex gap-1 overflow-x-auto px-3 pb-2 md:hidden">${nav}</nav>
     </header>
     <div id="sub-banner"></div>
+    ${isAdmin ? '<div id="renewal-alert" aria-live="polite"></div>' : ''}
     <main id="view" class="mx-auto max-w-7xl p-4 pb-16"></main>
     <footer class="pb-6 text-center text-xs text-slate-400">${h(CONFIG.APP_NAME)} · <button class="hover:underline" id="terms-link">Terms & Conditions</button></footer>`;
   $$('[data-nav]').forEach(b => b.onclick = () => go(b.dataset.nav));
@@ -633,7 +721,7 @@ function renderShell() {
   $('#logout').onclick = () => {
     if (Session.imp) return exitImpersonation();
     Api.call('logout', Session.token).catch(() => {}); Session.clear(); LS.del('mybizz_admin_session');
-    Object.assign(S, { draft: null, orders: null, fin: null, admin: null, sub: null, plans: [], warned: false, settings: {}, products: [] });
+    Object.assign(S, { draft: null, orders: null, fin: null, admin: null, sub: null, plans: [], warned: false, settings: {}, products: [], renewalReq: null, renew: null, pendingRenewals: 0 });
     document.body.classList.remove('locked');
     renderLogin('You are logged out.');
   };
@@ -642,6 +730,34 @@ function renderShell() {
   chip.onclick = () => go('settings');
   chip.onkeydown = e => { if (e.key === 'Enter') go('settings'); };
   renderSubBanner();
+  if (isAdmin) { setRenewalBadge(S.pendingRenewals || 0); watchRenewals(); }
+}
+
+/* ---------- renewal payments waiting for the admin: badge + banner, checked every minute ---------- */
+function setRenewalBadge(n) {
+  n = Math.max(0, Math.floor(num(n)));
+  const was = S.pendingRenewals || 0;
+  S.pendingRenewals = n;
+  $$('[data-badge="renewals"]').forEach(b => { b.textContent = n > 99 ? '99+' : String(n); b.classList.toggle('hidden', !n); });
+  const box = $('#renewal-alert'); if (!box) return;
+  box.innerHTML = n && S.view !== 'renewals' ? `<div class="bg-amber-500 text-white"><div class="mx-auto flex max-w-7xl flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5 text-sm">
+      <span class="flex-1"><b>${plural(n, 'renewal payment')}</b> ${n === 1 ? 'is' : 'are'} waiting for verification. Check the receipt, then approve to extend the store.</span>
+      <button class="btn btn-sm bg-white text-amber-800 hover:bg-white/90" id="renewal-alert-go">Review now</button></div></div>` : '';
+  const bt = $('#renewal-alert-go'); if (bt) bt.onclick = () => go('renewals');
+  if (n > was && S.renewalWatchStarted) toast(`New renewal payment to verify (${n} waiting).`, 'warn');
+}
+let renewalTimer = 0;
+function watchRenewals() {
+  clearInterval(renewalTimer);
+  S.renewalWatchStarted = false;
+  const check = () => {
+    if (!Session.token || !Session.user || Session.user.role !== 'Admin' || Session.imp) return clearInterval(renewalTimer);
+    if (document.visibilityState !== 'visible') return;
+    Api.call('adminPendingRenewals', Session.token).then(n => { setRenewalBadge(n); S.renewalWatchStarted = true; }).catch(() => {});
+  };
+  renewalTimer = setInterval(check, 60000);
+  if (!S.renewalVisHook) { S.renewalVisHook = true; document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && Session.user && Session.user.role === 'Admin' && !Session.imp) check(); }); }
+  setTimeout(() => { S.renewalWatchStarted = true; }, 5000);
 }
 function go(view) {
   fundsChartObserver?.disconnect();
@@ -650,7 +766,8 @@ function go(view) {
   $$('[data-nav]').forEach(b => b.classList.toggle('active', b.dataset.nav === view));
   const v = $('#view'); v.innerHTML = '';
   ({ orders: viewOrders, inventory: viewInventory, finance: viewFinance, settings: viewSettings,
-     admin: viewAdmin, plans: viewPlans, adminSettings: viewAdminSettings, perf: viewPerformance }[view] || viewOrders)(v);
+     admin: viewAdmin, renewals: viewRenewals, plans: viewPlans, adminSettings: viewAdminSettings, perf: viewPerformance }[view] || viewOrders)(v);
+  if ($('#renewal-alert')) setRenewalBadge(S.pendingRenewals || 0);
   window.scrollTo(0, 0);
 }
 
@@ -745,7 +862,7 @@ function startSession(res) {
 
 /* ---------- admin "Login as Client" ---------- */
 function resetViewState() {
-  Object.assign(S, { draft: null, orders: null, ordersFilter: null, fin: null, finRange: null, finHiddenMethods: new Set(), admin: null, sub: null, plans: [], renewal: {}, settings: {}, products: [], invoiceLogo: null });
+  Object.assign(S, { draft: null, orders: null, ordersFilter: null, fin: null, finRange: null, finHiddenMethods: new Set(), admin: null, sub: null, plans: [], renewal: {}, settings: {}, products: [], invoiceLogo: null, renewalReq: null, renew: null, pendingRenewals: 0 });
   document.body.classList.remove('locked');
 }
 /** Opens a store's dashboard as the admin. The admin session is kept aside and restored by exitImpersonation(). */
@@ -940,13 +1057,15 @@ function saveWithReceipt(input, include, action, args, payload) {
   });
 }
 
-function previewReceipt(orderId) {
-  const m = openModal({ title: 'Payment receipt', size: 'xl',
-    body: '<div class="overflow-auto rounded-lg bg-slate-100 p-3" data-receipt-image><p role="status" class="p-4 text-center text-sm text-slate-600">Loading receipt…</p></div>',
-    footer: '<button type="button" class="btn btn-secondary hidden" data-zoom aria-pressed="false">Actual size</button><button type="button" class="btn btn-primary" data-close>Close</button>' });
+function previewReceipt(orderId) { return receiptLightbox('Payment receipt', () => Api.authed('paymentReceipt', orderId)); }
+/** A receipt picture in a modal (fit to window, or actual size). load() resolves to an image data URL. */
+function receiptLightbox(title, load, intro = '', actions = '') {
+  const m = openModal({ title, size: 'xl',
+    body: `${intro}<div class="overflow-auto rounded-lg bg-slate-100 p-3" data-receipt-image><p role="status" class="p-4 text-center text-sm text-slate-600">Loading receipt…</p></div>`,
+    footer: `<button type="button" class="btn btn-secondary hidden ${actions ? 'mr-auto' : ''}" data-zoom aria-pressed="false">Actual size</button>${actions}<button type="button" class="btn ${actions ? 'btn-secondary' : 'btn-primary'}" data-close>Close</button>` });
   $('[data-close]', m.el).onclick = () => m.close();
   const box = $('[data-receipt-image]', m.body), zoom = $('[data-zoom]', m.el);
-  Api.authed('paymentReceipt', orderId).then(data => {
+  load().then(data => {
     if (!m.el.isConnected) return;
     if (!/^data:image\/(png|jpeg|webp);base64,/.test(data)) throw new Error('This payment receipt cannot be previewed.');
     const img = document.createElement('img');
@@ -962,6 +1081,7 @@ function previewReceipt(orderId) {
       img.className = full ? 'max-w-none' : 'mx-auto max-h-[70dvh] max-w-full object-contain';
     };
   }).catch(e => { box.textContent = e.message; });
+  return m;
 }
 function renderPickList() {
   const box = $('#pick-list'); if (!box) return;
@@ -2674,6 +2794,7 @@ function viewSettings(v) {
 function loadAdmin(quiet) {
   return takePrefetch('adminListUsers').then(r => {
     S.admin = r;
+    if (r.pendingRenewals !== undefined) setRenewalBadge(r.pendingRenewals);
     S.settings = Object.assign({}, S.settings, { currency: r.config.currency });
     if (quiet) return;
     if (S.view === 'admin') renderAdmin(); else if (S.view === 'plans') renderPlans(); else if (S.view === 'adminSettings') renderAdminSettings();
@@ -2810,6 +2931,107 @@ function renewEditor(u) {
     busy(e.currentTarget, Api.authed('adminRenew', u.userId, d).then(nu => { m.close(); replaceUser(nu); toast(`${u.businessName}: ${nu.sub.planName} until ${fmtDate(nu.sub.expiryDate)}`); }).catch(showErr));
   };
   draw();
+}
+
+/* ---------- Renewal verifications (payments stores sent from Renew / Pay) ---------- */
+function viewRenewals(v) {
+  const R = S.renew || (S.renew = { status: 'Pending', data: null });
+  v.innerHTML = `
+  <div class="mb-4 flex flex-wrap items-end justify-between gap-3">
+    <div><h1 class="text-xl font-bold">Renewal verifications</h1>
+      <p class="text-sm text-slate-500">Payments stores sent from Renew / Pay. Match each receipt with your GCash, Maya or bank history, then approve or reject it.</p></div>
+    <div class="flex flex-wrap items-center gap-2">
+      <div class="flex rounded-lg bg-slate-200/70 p-1">${[['Pending', 'Waiting'], ['Approved', 'Approved'], ['Rejected', 'Rejected'], ['', 'All']].map(([k, l]) => `<button class="seg ${R.status === k ? 'active' : ''}" data-rs="${k}">${l}</button>`).join('')}</div>
+      <button class="btn btn-secondary" id="rq-refresh" data-busy="">Refresh</button>
+    </div>
+  </div>
+  <div id="rq-body"><div class="p-8 text-center text-sm text-slate-500">Loading…</div></div>`;
+  $$('[data-rs]', v).forEach(b => b.onclick = () => { R.status = b.dataset.rs; R.data = null; go('renewals'); });
+  $('#rq-refresh', v).onclick = e => busy(e.currentTarget, loadRenewals());
+  if (R.data) renderRenewals();
+  loadRenewals();
+}
+function loadRenewals() {
+  const status = S.renew.status;
+  return Api.authed('adminRenewals', status).then(d => {
+    if (status !== S.renew.status) return;
+    S.renew.data = d; setRenewalBadge(d.pending); renderRenewals();
+  }).catch(e => { showErr(e); const b = $('#rq-body'); if (b && !S.renew.data) b.innerHTML = `<div class="p-8 text-center text-sm text-rose-600">${h(e.message)}</div>`; });
+}
+/** The period an approval gives (the server uses the same rule): after a future expiry, unless suspended; else from today. */
+function renewalPeriod(r, today) {
+  const c = r.current, base = c && c.status !== 'Suspended' && c.expiryDate && c.expiryDate > today ? c.expiryDate : today;
+  return { from: base, to: addDays(base, num(r.days)) };
+}
+function renderRenewals() {
+  const box = $('#rq-body'); if (!box || !S.renew.data) return;
+  const d = S.renew.data, list = d.requests, status = S.renew.status;
+  if (!list.length) {
+    box.innerHTML = `<div class="card p-10 text-center text-sm text-slate-500">${status === 'Pending' ? 'No payment is waiting for verification. New ones appear here (and as a badge on Renewals) within a minute.' : 'No requests here yet.'}</div>`;
+    return;
+  }
+  box.innerHTML = `<div class="space-y-3">${list.map(r => {
+    const c = r.current, p = renewalPeriod(r, d.today), pend = r.status === 'Pending';
+    return `<div class="card p-4 ${pend ? 'ring-1 ring-amber-200' : ''}" data-rid="${h(r.requestId)}">
+      <div class="grid grid-cols-1 gap-4 md:grid-cols-[1.2fr_1fr_auto] md:items-start">
+        <div class="min-w-0">
+          <div class="flex flex-wrap items-center gap-2"><span class="font-semibold">${h(r.businessName || r.userEmail)}</span>${renewalBadge(r.status)}</div>
+          <div class="text-sm text-slate-600">${[r.ownerName, r.userEmail, r.phone].filter(Boolean).map(h).join(' · ')}</div>
+          <div class="mt-1 text-xs text-slate-500">Now: ${c ? `${h(c.planName)} · ${c.expiryDate ? (c.status === 'Expired' ? 'ended ' : 'until ') + fmtDate(c.expiryDate) : 'no expiry date'} ${subBadge(c)}` : 'account not found'}</div>
+        </div>
+        <div class="text-sm">
+          <div><span class="text-slate-500">Plan:</span> <b>${h(r.planName || r.planId)}</b> · ${plural(num(r.days), 'day')}</div>
+          <div><span class="text-slate-500">Amount:</span> <b>${money(r.amount)}</b></div>
+          <div><span class="text-slate-500">Reference no.:</span> <b class="select-all font-mono">${h(r.referenceNo)}</b></div>
+          <div class="text-xs text-slate-500">Sent ${h(String(r.submittedAt).slice(0, 16))}${r.reviewedAt ? ` · ${h(r.status.toLowerCase())} ${h(String(r.reviewedAt).slice(0, 16))}` : ''}</div>
+          ${r.reviewNote ? `<div class="mt-1 text-xs ${r.status === 'Rejected' ? 'text-rose-700' : 'text-slate-600'}">Note: ${h(r.reviewNote)}</div>` : ''}
+          ${pend && c ? `<div class="mt-1 text-xs text-brand-800">Approving gives <b>${fmtDate(p.from)}</b> to <b>${fmtDate(p.to)}</b></div>` : ''}
+        </div>
+        <div class="flex flex-wrap gap-2 md:justify-end">
+          <button class="btn btn-secondary btn-sm" data-ra="receipt" ${r.hasReceipt ? '' : 'disabled'}>View receipt</button>
+          ${pend ? '<button class="btn btn-danger btn-sm" data-ra="reject">Reject</button><button class="btn btn-primary btn-sm" data-ra="approve" data-busy="Approving…">Approve</button>' : ''}
+        </div>
+      </div></div>`;
+  }).join('')}</div>
+  ${list.length >= 300 ? '<p class="mt-3 text-center text-xs text-slate-500">Showing the latest 300.</p>' : ''}`;
+  $$('[data-ra]', box).forEach(b => b.onclick = () => {
+    const r = list.find(x => x.requestId === b.closest('[data-rid]').dataset.rid), a = b.dataset.ra;
+    if (a === 'receipt') showRenewalReceipt(r);
+    if (a === 'approve') approveRenewal(r, b);
+    if (a === 'reject') rejectRenewal(r);
+  });
+}
+function showRenewalReceipt(r) {
+  const pend = r.status === 'Pending';
+  const m = receiptLightbox(`Receipt · ${r.businessName || r.userEmail}`, () => Api.authed('adminRenewalReceipt', r.requestId),
+    `<div class="mb-3 flex flex-wrap gap-x-5 gap-y-1 rounded-lg bg-slate-50 p-3 text-sm"><span>${h(r.planName)} · <b>${money(r.amount)}</b></span><span>Ref. <b class="select-all font-mono">${h(r.referenceNo)}</b></span><span class="text-slate-500">Sent ${h(String(r.submittedAt).slice(0, 16))}</span>${renewalBadge(r.status)}</div>`,
+    pend ? '<button class="btn btn-danger" data-lb="reject">Reject</button><button class="btn btn-primary" data-lb="approve">Approve</button>' : '');
+  $$('[data-lb]', m.el).forEach(b => b.onclick = () => { m.close(); if (b.dataset.lb === 'approve') approveRenewal(r); else rejectRenewal(r); });
+}
+async function approveRenewal(r, btn) {
+  const p = renewalPeriod(r, S.renew.data.today);
+  if (!(await confirmBox('Approve this payment?',
+    `<b>${h(r.businessName || r.userEmail)}</b> paid <b>${money(r.amount)}</b> for <b>${h(r.planName)}</b> (ref. <b>${h(r.referenceNo)}</b>). Approving gives <b>${fmtDate(p.from)}</b> to <b>${fmtDate(p.to)}</b> and makes the store Active. Only approve after you have found this payment in your records.`, 'Approve'))) return;
+  const run = Api.authed('adminReviewRenewal', r.requestId, { action: 'approve' }).then(res => {
+    toast(`${r.businessName || r.userEmail}: active until ${fmtDate(res.periodTo)}`);
+    S.admin = null; return loadRenewals();
+  }).catch(e => { showErr(e); return loadRenewals(); });
+  return btn && btn.isConnected ? busy(btn, run) : run;
+}
+function rejectRenewal(r) {
+  const reasons = ['The receipt is unreadable or cut off.', 'We could not find this payment in our records.', 'The amount does not match the plan price.', 'This reference number was already used.'];
+  const m = openModal({ title: 'Reject this payment?', size: 'md',
+    body: `<p class="mb-3 text-sm text-slate-600"><b>${h(r.businessName || r.userEmail)}</b> · ${h(r.planName)} · ${money(r.amount)} · ref. <b>${h(r.referenceNo)}</b>. The store keeps its current plan and sees your note in Renew / Pay, so it can send valid proof again.</p>
+      <label class="label" for="rj-note">Note to the store (optional)</label>
+      <textarea id="rj-note" class="input" rows="3" maxlength="500" placeholder="Why the proof was not accepted"></textarea>
+      <div class="mt-2 flex flex-wrap gap-1.5">${reasons.map((x, i) => `<button type="button" class="btn btn-ghost btn-sm border border-slate-200" data-reason="${i}">${h(x)}</button>`).join('')}</div>`,
+    footer: '<button class="btn btn-secondary" data-close>Cancel</button><button class="btn btn-danger" data-reject data-busy="Rejecting…">Reject payment</button>' });
+  const note = $('#rj-note', m.el);
+  $$('[data-reason]', m.el).forEach(b => b.onclick = () => { note.value = reasons[+b.dataset.reason]; note.focus(); });
+  $('[data-close]', m.el).onclick = () => m.close();
+  $('[data-reject]', m.el).onclick = e => busy(e.currentTarget, Api.authed('adminReviewRenewal', r.requestId, { action: 'reject', note: note.value.trim() })
+    .then(() => { m.close(); toast('Payment rejected. The store can send new proof.'); return loadRenewals(); })
+    .catch(err => { showErr(err); if (err.code === 'ALREADY_REVIEWED') { m.close(); loadRenewals(); } }));
 }
 
 /** Details, manual corrections, suspend, PIN, repair and history of one store. */
