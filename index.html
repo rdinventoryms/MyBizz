@@ -85,6 +85,10 @@
   .modal-overlay { inset: auto 0 auto; top: var(--modal-top, 0px); height: var(--modal-height, 100dvh); }
   .modal-panel { max-height: 100%; min-width: 0; }
   .invoice-capture { position: fixed; top: 0; left: -12000px; width: max-content; background: white; }
+  .funds-chart { display: block; width: 100%; }
+  .funds-chart.hidden { display: none; }
+  .funds-method[aria-pressed="false"] { background: #fff; color: #475569; border-style: dashed; }
+  .funds-method[aria-pressed="false"] .funds-swatch { opacity: .4; }
   @media (max-width: 639px) {
     #view { padding-left: max(.75rem, env(safe-area-inset-left)); padding-right: max(.75rem, env(safe-area-inset-right)); }
     input.input, textarea.input, select.input { min-width: 0; font-size: 16px; }
@@ -253,7 +257,7 @@ const Session = {
     this.clear(); LS.del('mybizz_admin_session'); closeAllModals(); App.showLogin(msg || 'Your session expired. Please log in again.');
   }
 };
-const S = { view: '', settings: {}, products: [], publicCfg: null, draft: null, orders: null, ordersFilter: null, fin: null, finRange: null, finType: 'all',
+const S = { view: '', settings: {}, products: [], publicCfg: null, draft: null, orders: null, ordersFilter: null, fin: null, finRange: null, finType: 'all', finHiddenMethods: new Set(),
             sub: null, plans: [], renewal: {}, terms: null, warned: false,
             admin: null, adminFilter: 'all', adminQ: '' };
 
@@ -629,6 +633,8 @@ function renderShell() {
   renderSubBanner();
 }
 function go(view) {
+  fundsChartObserver?.disconnect();
+  fundsChartObserver = null;
   S.view = view;
   $$('[data-nav]').forEach(b => b.classList.toggle('active', b.dataset.nav === view));
   const v = $('#view'); v.innerHTML = '';
@@ -728,7 +734,7 @@ function startSession(res) {
 
 /* ---------- admin "Login as Client" ---------- */
 function resetViewState() {
-  Object.assign(S, { draft: null, orders: null, ordersFilter: null, fin: null, finRange: null, admin: null, sub: null, plans: [], renewal: {}, settings: {}, products: [], invoiceLogo: null });
+  Object.assign(S, { draft: null, orders: null, ordersFilter: null, fin: null, finRange: null, finHiddenMethods: new Set(), admin: null, sub: null, plans: [], renewal: {}, settings: {}, products: [], invoiceLogo: null });
   document.body.classList.remove('locked');
 }
 /** Opens a store's dashboard as the admin. The admin session is kept aside and restored by exitImpersonation(). */
@@ -1294,16 +1300,19 @@ async function downloadInvoicePng(bundle, fmt) {
     const width = Math.ceil(art.scrollWidth), height = Math.ceil(art.scrollHeight);
     const scale = Math.min(3, 8192 / Math.max(width, height), Math.sqrt(12000000 / (width * height)));
     const canvas = await window.html2canvas(art, { backgroundColor: '#ffffff', useCORS: true, logging: false, imageTimeout: 4000, width, height, scale });
-    const png = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
-    if (!png) throw new Error('The invoice could not be exported as PNG.');
-    const link = document.createElement('a'), url = URL.createObjectURL(png);
-    link.href = url;
-    link.download = (String(bundle.order.invoiceNo || 'invoice').replace(/[^a-z0-9_-]+/gi, '-') || 'invoice') + '.png';
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    const name = String(bundle.order.invoiceNo || 'invoice').replace(/[^a-z0-9_-]+/gi, '-') || 'invoice';
+    await saveCanvasPng(canvas, name + '.png');
   } finally { capture.remove(); }
+}
+async function saveCanvasPng(canvas, name) {
+  const png = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+  if (!png) throw new Error('The PNG export could not be created.');
+  const link = document.createElement('a'), url = URL.createObjectURL(png);
+  link.href = url;
+  link.download = name;
+  document.body.appendChild(link);
+  try { link.click(); }
+  finally { link.remove(); setTimeout(() => URL.revokeObjectURL(url), 10000); }
 }
 async function printSavedInvoice(bundle, fmt) {
   await Promise.race([loadInvoiceLogo(), new Promise(resolve => setTimeout(resolve, 1500))]);
@@ -2194,43 +2203,253 @@ function productEditor(g) {
  * FINANCES
  * ===================================================================== */
 function rangeFor(preset) {
-  const t = todayStr(), d = new Date();
+  const t = businessToday(), [year, month] = t.split('-').map(Number);
   switch (preset) {
     case 'today': return [t, t];
     case '7d': return [addDays(t, -6), t];
-    case 'month': return [ymd(new Date(d.getFullYear(), d.getMonth(), 1)), t];
-    case 'lastmonth': return [ymd(new Date(d.getFullYear(), d.getMonth() - 1, 1)), ymd(new Date(d.getFullYear(), d.getMonth(), 0))];
-    case 'year': return [ymd(new Date(d.getFullYear(), 0, 1)), t];
+    case 'month': return [t.slice(0, 7) + '-01', t];
+    case 'lastmonth': return [ymd(new Date(year, month - 2, 1)), ymd(new Date(year, month - 1, 0))];
+    case 'year': return [year + '-01-01', t];
     case 'all': return ['', ''];
     default: return null;
   }
 }
 function viewFinance(v) {
-  const r = S.finRange || (S.finRange = { preset: 'month', from: rangeFor('month')[0], to: rangeFor('month')[1] });
+  if (!S.finRange) {
+    const [from, to] = rangeFor('month');
+    S.finRange = { preset: 'month', from, to };
+  }
+  const r = S.finRange;
   const presets = [['today', 'Today'], ['7d', '7 days'], ['month', 'This month'], ['lastmonth', 'Last month'], ['year', 'This year'], ['all', 'All time']];
   v.innerHTML = `
   <div class="mb-4 flex flex-wrap items-end justify-between gap-3">
     <div><h1 class="text-xl font-bold">Finances</h1><p class="text-sm text-slate-500">Money received, expenses, cash on hand and what miners still owe.</p></div>
     <button class="btn btn-primary" id="f-add" data-w>+ Add expense</button>
   </div>
-  <div class="card mb-4 flex flex-wrap items-end gap-3 p-3">
-    <div class="flex flex-wrap gap-1">${presets.map(([k, l]) => `<button class="nav-btn ${r.preset === k ? 'active' : ''}" data-pre="${k}">${l}</button>`).join('')}</div>
-    <form id="f-range" class="ml-auto flex flex-wrap items-end gap-2">
-      <div><label class="label" for="f-from">From</label><input id="f-from" type="date" class="input" value="${h(r.from)}"></div>
-      <div><label class="label" for="f-to">To</label><input id="f-to" type="date" class="input" value="${h(r.to)}"></div>
-      <button class="btn btn-secondary">Apply</button>
-    </form>
-  </div>
+  <section class="card mb-4" aria-labelledby="funds-title">
+    <div class="card-h flex-wrap">
+      <h2 id="funds-title" class="text-base font-semibold">Funds Received by Payment Method</h2>
+      <button type="button" id="funds-export" class="btn btn-secondary btn-sm" disabled>Download as PNG</button>
+    </div>
+    <div class="space-y-4 p-4">
+      <div class="flex flex-wrap items-end justify-between gap-3">
+        <div class="flex flex-wrap gap-1" role="group" aria-label="Date presets">${presets.map(([k, l]) => `<button type="button" class="nav-btn ${r.preset === k ? 'active' : ''}" data-pre="${k}" aria-pressed="${r.preset === k}">${l}</button>`).join('')}</div>
+        <form id="f-range" class="grid w-full grid-cols-2 gap-2 sm:w-auto" aria-label="Finance date range">
+          <div class="min-w-0"><label class="label" for="f-from">From</label><input id="f-from" type="date" class="input" value="${h(r.from)}"></div>
+          <div class="min-w-0"><label class="label" for="f-to">To</label><input id="f-to" type="date" class="input" value="${h(r.to)}"></div>
+          <p id="f-range-error" class="col-span-2 hidden text-xs text-rose-700" role="alert"></p>
+        </form>
+      </div>
+      <div id="funds-content"><p class="py-5 text-center text-sm text-slate-500">Loading payments…</p></div>
+    </div>
+  </section>
   <div id="f-body"><div class="p-8 text-center text-sm text-slate-500">Loading…</div></div>`;
-  $$('[data-pre]', v).forEach(b => b.onclick = () => { const x = rangeFor(b.dataset.pre); S.finRange = { preset: b.dataset.pre, from: x[0], to: x[1] }; S.fin = null; go('finance'); });
-  $('#f-range', v).onsubmit = e => { e.preventDefault(); S.finRange = { preset: 'custom', from: $('#f-from').value, to: $('#f-to').value }; S.fin = null; go('finance'); };
+  const fromInput = $('#f-from', v), toInput = $('#f-to', v), rangeError = $('#f-range-error', v);
+  const presetButtons = $$('[data-pre]', v);
+  const changeRange = (preset, from, to) => {
+    const invalid = from && to && from > to;
+    rangeError.textContent = invalid ? 'The end date must be on or after the start date.' : '';
+    rangeError.classList.toggle('hidden', !invalid);
+    toInput.setAttribute('aria-invalid', String(Boolean(invalid)));
+    if (invalid) { $('#funds-export', v).disabled = true; return; }
+    S.finRange = { preset, from, to };
+    presetButtons.forEach(button => {
+      const active = preset === button.dataset.pre;
+      button.classList.toggle('active', active);
+      button.setAttribute('aria-pressed', String(active));
+    });
+    S.fin = null;
+    loadFinance();
+  };
+  const customRange = () => changeRange('custom', fromInput.value, toInput.value);
+  fromInput.onchange = toInput.onchange = customRange;
+  $('#f-range', v).onsubmit = e => { e.preventDefault(); customRange(); };
+  presetButtons.forEach(b => b.onclick = () => {
+    const [from, to] = rangeFor(b.dataset.pre);
+    fromInput.value = from; toInput.value = to;
+    changeRange(b.dataset.pre, from, to);
+  });
   $('#f-add', v).onclick = () => expenseEditor(null);
   loadFinance();
 }
 function loadFinance() {
-  const r = S.finRange;
-  return Api.authed('getFinanceSummary', r.from, r.to).then(f => { S.fin = f; renderFinance(); })
-    .catch(e => { showErr(e); const b = $('#f-body'); if (b) b.innerHTML = `<div class="p-8 text-center text-sm text-rose-600">${h(e.message)}</div>`; });
+  const r = S.finRange, token = Session.token;
+  const current = () => S.view === 'finance' && S.finRange === r && Session.token === token;
+  return Api.authed('getFinanceSummary', r.from, r.to).then(f => {
+    if (!current()) return;
+    S.fin = f; renderFinance(); renderFundsPaymentChart(f);
+  }).catch(e => {
+    showErr(e);
+    if (!current()) return;
+    $('#f-body').innerHTML = `<div class="p-8 text-center text-sm text-rose-600">${h(e.message)}</div>`;
+    if (!S.fin) {
+      fundsChartObserver?.disconnect();
+      fundsChartObserver = null;
+      $('#funds-content').innerHTML = '<p class="py-5 text-center text-sm text-rose-700">Payment totals could not be loaded.</p>';
+      $('#funds-export').disabled = true;
+    }
+  });
+}
+let fundsChartObserver = null;
+const paymentColors = new Map([
+  ['gcash', '#2754ae'], ['maya', '#06745a'], ['bank transfer', '#6941a5'],
+  ['cash', '#22694d'], ['cod', '#98551a'], ['unspecified', '#475569']
+]);
+function paymentMethodColor(key) {
+  const colors = ['#8c4059', '#236779', '#855126', '#5854a0', '#9b3d31', '#3e6d41'];
+  let hash = 0;
+  for (const char of key) hash = (31 * hash + char.codePointAt(0)) >>> 0;
+  return paymentColors.get(key) || colors[hash % colors.length];
+}
+function financeDateLabel({ from, to }) {
+  if (!from && !to) return 'All time';
+  if (!from) return 'Through ' + fmtDate(to);
+  if (!to) return 'From ' + fmtDate(from);
+  return from === to ? fmtDate(from) : fmtDate(from) + ' – ' + fmtDate(to);
+}
+function paintFundsChart(canvas, rows, width, pixelRatio, caption = '') {
+  const ctx = canvas.getContext('2d');
+  if (!ctx || !rows.length) return false;
+  const padding = width < 450 ? 8 : 16, barHeight = 28, rowHeight = 42;
+  const top = caption ? 70 : 5, height = top + rows.length * rowHeight + 6;
+  const scale = Math.min(pixelRatio, 8192 / Math.max(width, height), Math.sqrt(12000000 / (width * height)));
+  canvas.width = Math.ceil(width * scale);
+  canvas.height = Math.ceil(height * scale);
+  canvas.style.height = height + 'px';
+  ctx.scale(scale, scale);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, width, height);
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  if (caption) {
+    ctx.fillStyle = '#17333a';
+    ctx.font = '700 22px system-ui, sans-serif';
+    ctx.fillText('Funds Received by Payment Method', padding, 25, width - padding * 2);
+    ctx.font = '14px system-ui, sans-serif';
+    ctx.fillStyle = '#475569';
+    ctx.fillText(caption, padding, 49, width - padding * 2);
+  }
+  const left = Math.min(180, Math.round(width * (width < 450 ? .34 : .26))), right = width - padding;
+  const labelWidth = Math.max(15, left - padding - 8), track = right - left;
+  let min = 0, max = 0;
+  rows.forEach(row => { min = Math.min(min, row.amount); max = Math.max(max, row.amount); });
+  const coordinate = value => left + track * (value - min) / (max - min || 1);
+  const zero = coordinate(0);
+  function rect(x, y, w, h, color) {
+    if (w <= 0) return;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(x, y, w, h, Math.min(5, w / 2));
+    else ctx.rect(x, y, w, h);
+    ctx.fill();
+  }
+  rows.forEach((row, index) => {
+    const middle = top + index * rowHeight + rowHeight / 2, y = middle - barHeight / 2;
+    const color = paymentMethodColor(row.key), end = coordinate(row.amount), size = Math.abs(zero - end), start = Math.min(zero, end);
+    ctx.font = width < 450 ? '600 11px system-ui, sans-serif' : '600 13px system-ui, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#17333a';
+    let label = row.method;
+    if (ctx.measureText(label).width > labelWidth) {
+      while (label.length > 1 && ctx.measureText(label + '…').width > labelWidth) label = label.slice(0, -1);
+      label += '…';
+    }
+    ctx.fillText(label, padding, middle, labelWidth);
+    rect(left, y, track, barHeight, '#edf3f6');
+    if (min < 0 && max > 0) {
+      ctx.fillStyle = '#aebec8';
+      ctx.fillRect(zero, y, 1, barHeight);
+    }
+    rect(start, y, size, barHeight, color);
+    const amount = money(row.amount), measured = ctx.measureText(amount).width;
+    if (size >= measured + 16) {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(amount, start + 8, middle);
+    } else {
+      const amountWidth = Math.min(measured, track - 14), labelX = right - amountWidth - 7;
+      rect(labelX - 4, y + 3, amountWidth + 8, barHeight - 6, '#f8fafc');
+      ctx.fillStyle = '#17333a';
+      ctx.fillText(amount, labelX, middle, amountWidth);
+    }
+  });
+  return true;
+}
+function renderFundsPaymentChart(summary) {
+  fundsChartObserver?.disconnect();
+  fundsChartObserver = null;
+  const box = $('#funds-content'), exportButton = $('#funds-export');
+  const methods = summary.fundsByMethod || [], hidden = S.finHiddenMethods;
+  const dateLabel = financeDateLabel(summary);
+  exportButton.disabled = true;
+  if (!methods.length) {
+    box.innerHTML = '<p class="rounded-lg bg-slate-50 p-5 text-center text-sm text-slate-600">No payments recorded for this date range.</p>';
+    return;
+  }
+  box.innerHTML = `
+    <div class="flex flex-wrap items-center gap-2" role="group" aria-label="Payment methods">
+      ${methods.map((row, index) => `<button type="button" class="funds-method btn btn-secondary btn-sm max-w-full gap-2 whitespace-normal border border-slate-200" data-method="${index}"
+        title="${h(row.method)} · ${h(money(row.amount))}" aria-pressed="${!hidden.has(row.key)}"><span aria-hidden="true" class="funds-swatch h-2.5 w-2.5 shrink-0 rounded-full" style="background-color:${paymentMethodColor(row.key)}"></span>${h(row.method)}</button>`).join('')}
+      <button type="button" class="btn btn-ghost btn-sm hidden" data-method-reset>Show all</button>
+    </div>
+    <div class="mt-3 min-w-0" data-funds-frame>
+      <canvas class="funds-chart" aria-hidden="true"></canvas>
+      <ul class="sr-only" aria-label="Funds by payment method" data-funds-values></ul>
+      <p class="hidden rounded-lg bg-slate-50 p-4 text-sm text-slate-600" data-funds-empty>Select a payment method to display the chart.</p>
+    </div>
+    <div class="mt-3 flex flex-wrap justify-between gap-2 border-t border-slate-100 pt-3 text-xs text-slate-600">
+      <div><p>${h(dateLabel)} · Includes shipping collected and payment corrections.</p><p>Refunds appear in Expenses.</p></div>
+      <p class="text-sm font-semibold text-ink" aria-live="polite" data-funds-total></p>
+    </div>`;
+  const frame = $('[data-funds-frame]', box), canvas = $('canvas', frame), values = $('[data-funds-values]', frame);
+  const empty = $('[data-funds-empty]', frame), total = $('[data-funds-total]', box), reset = $('[data-method-reset]', box);
+  const toggles = $$('[data-method]', box);
+  let selected = [], renderedWidth = 0;
+  const draw = () => {
+    const width = Math.floor(frame.clientWidth);
+    if (width < 48 || !selected.length || width === renderedWidth) return;
+    renderedWidth = width;
+    const painted = paintFundsChart(canvas, selected, width, Math.min(window.devicePixelRatio || 1, 2));
+    values.classList.toggle('sr-only', painted);
+    canvas.classList.toggle('hidden', !painted);
+    exportButton.disabled = !painted || $('#f-to').getAttribute('aria-invalid') === 'true';
+  };
+  const update = () => {
+    selected = methods.filter(row => !hidden.has(row.key));
+    toggles.forEach(button => button.setAttribute('aria-pressed', String(!hidden.has(methods[+button.dataset.method].key))));
+    reset.classList.toggle('hidden', selected.length === methods.length);
+    empty.classList.toggle('hidden', selected.length > 0);
+    canvas.classList.toggle('hidden', !selected.length);
+    values.innerHTML = selected.map(row => `<li class="py-1 text-sm">${h(row.method)} · ${h(money(row.amount))}</li>`).join('');
+    total.textContent = selected.length ? 'Shown total ' + money(selected.reduce((sum, row) => sum + row.amount, 0)) : '';
+    exportButton.disabled = true;
+    renderedWidth = 0;
+    draw();
+  };
+  toggles.forEach(button => button.onclick = () => {
+    const key = methods[+button.dataset.method].key;
+    if (hidden.has(key)) hidden.delete(key); else hidden.add(key);
+    update();
+  });
+  reset.onclick = () => { hidden.clear(); update(); };
+  exportButton.onclick = () => openFundsPngOptions(summary, selected);
+  fundsChartObserver = new ResizeObserver(draw);
+  fundsChartObserver.observe(frame);
+  update();
+}
+function openFundsPngOptions(summary, rows) {
+  const dateLabel = financeDateLabel(summary);
+  const modal = openModal({ title: 'Download payment chart', size: 'sm',
+    body: `<div class="space-y-3">
+      <p class="text-sm text-slate-600">${h(dateLabel)} · ${plural(rows.length, 'payment method')}</p>
+      <div><label class="label" for="funds-png-size">Image resolution</label><select id="funds-png-size" class="input"><option value="1">Standard</option><option value="2" selected>High resolution</option></select></div>
+    </div>`, footer: '<button type="button" class="btn btn-secondary" data-close>Cancel</button><button type="button" class="btn btn-primary" data-download data-busy="Preparing…">Download PNG</button>' });
+  $('[data-close]', modal.el).onclick = () => modal.close();
+  $('[data-download]', modal.el).onclick = e => {
+    const canvas = document.createElement('canvas'), zoom = Number($('#funds-png-size', modal.body).value);
+    if (!paintFundsChart(canvas, rows, 840, zoom, dateLabel)) return toast('The chart could not be exported.', 'error');
+    const range = summary.from || summary.to ? '-' + (summary.from || 'start') + '-to-' + (summary.to || 'latest') : '';
+    busy(e.currentTarget, saveCanvasPng(canvas, 'funds-received-by-method' + range + '.png').then(() => modal.close()).catch(showErr));
+  };
 }
 function renderFinance() {
   const box = $('#f-body'); if (!box || !S.fin) return;
