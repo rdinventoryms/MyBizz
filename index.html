@@ -3453,7 +3453,8 @@ function renderAdmin() {
       <thead class="bg-slate-50"><tr><th class="th">Store / owner</th><th class="th">Contact</th><th class="th">Plan</th><th class="th">Expires</th><th class="th">Status</th><th class="th">Store files</th><th class="th text-right">Actions</th></tr></thead>
       <tbody class="divide-y divide-slate-100">${shown.map(u => `<tr data-uid="${h(u.userId)}">
         <td class="td"><div class="font-semibold">${h(u.businessName)}</div><div class="text-xs text-slate-500">${h(u.ownerName || '—')} · ${h(u.userId)}</div></td>
-        <td class="td"><div>${h(u.email)}</div><div class="text-xs text-slate-500">${h(u.phone || '')}</div></td>
+        <td class="td"><div>${h(u.email)}</div><div class="text-xs text-slate-500">${h(u.phone || '')}</div>
+          ${u.role === 'Client' ? `<button class="btn btn-ghost btn-sm mt-1" data-a="email">${u.emailChange ? 'Finish email change' : 'Change email'}</button>` : ''}</td>
         <td class="td whitespace-nowrap">${u.sub ? `<div class="font-medium">${h(u.sub.planName)}</div><div class="text-xs text-slate-500">${u.sub.maxProducts > 0 ? 'max ' + u.sub.maxProducts + ' products' : 'unlimited'}</div>${u.sub.discount ? `<div class="text-xs font-semibold text-emerald-700" title="Subscription discount">${h(discountText(u.sub.discount))}</div>` : ''}` : '—'}</td>
         <td class="td whitespace-nowrap">${u.sub ? `<div>${u.sub.expiryDate ? fmtDate(u.sub.expiryDate) : '—'}</div><div class="text-xs">${daysText(u.sub)}</div>` : '—'}</td>
         <td class="td whitespace-nowrap">${subBadge(u.sub)} ${u.locked ? '<span class="badge bg-rose-100 text-rose-700">PIN locked</span>' : ''}</td>
@@ -3470,9 +3471,52 @@ function renderAdmin() {
     const u = A.users.find(x => x.userId === b.closest('[data-uid]').dataset.uid), a = b.dataset.a;
     if (a === 'renew') renewEditor(u);
     if (a === 'manage') manageStore(u);
+    if (a === 'email') changeClientEmail(u);
     if (a === 'pin') resetPinFlow(u, b);
     if (a === 'imp') loginAsClient(u, b);
   });
+}
+
+function changeClientEmail(u) {
+  const pending = u.emailChange, from = pending ? pending.from : u.email;
+  const m = openModal({ title: pending ? 'Finish email change' : 'Change client email',
+    body: `<form id="client-email-form" class="space-y-4">
+      <p class="text-sm">${h(u.businessName)} · ${h(u.userId)}</p>
+      <div><label class="label" for="client-email">Sign-in email</label>
+        <input class="input" id="client-email" type="email" maxlength="200" autocomplete="off" required value="${h(u.email)}" ${pending ? 'readonly' : ''}></div>
+      ${pending ? '<p class="text-sm">The sign-in address is saved. Retry the remaining store file updates.</p>' :
+        `<p class="text-sm text-slate-600">The client will sign in with the new address and their existing PIN.</p>
+        <label class="flex items-start gap-2 text-sm"><input type="checkbox" id="email-share"> Give the new address viewer access to this store’s Drive folder and spreadsheet</label>
+        <label class="flex items-start gap-2 text-sm" id="email-revoke-row" hidden><input type="checkbox" id="email-revoke"> Remove direct access granted to the old address</label>`}
+      <p role="alert" class="text-sm text-rose-700" data-error></p></form>`,
+    footer: `<button class="btn btn-secondary" data-close>Cancel</button><button type="submit" form="client-email-form" class="btn btn-primary" data-save data-busy="Saving…">${pending ? 'Retry sync' : 'Change email'}</button>` });
+  const input = $('#client-email', m.el), share = $('#email-share', m.el), revoke = $('#email-revoke', m.el);
+  const error = $('[data-error]', m.el), button = $('[data-save]', m.el);
+  if (share) {
+    const row = $('#email-revoke-row', m.el);
+    row.style.display = 'none';
+    share.onchange = () => { row.hidden = !share.checked; row.style.display = share.checked ? 'flex' : 'none'; if (!share.checked) revoke.checked = false; };
+  }
+  $('[data-close]', m.el).onclick = () => m.close();
+  let submitting = false;
+  $('#client-email-form', m.el).onsubmit = async event => {
+    event.preventDefault();
+    if (submitting) return;
+    const to = input.value.trim().toLowerCase();
+    error.textContent = '';
+    if (!pending && to === from.trim().toLowerCase()) { error.textContent = 'Enter a different email address.'; input.focus(); return; }
+    if (S.admin.users.some(other => other.userId !== u.userId && other.email.trim().toLowerCase() === to)) { error.textContent = 'That email is already registered.'; input.focus(); return; }
+    submitting = true;
+    try {
+      if (!pending && !await confirmBox('Confirm email change', `Change the sign-in for <b>${h(u.businessName)}</b> from <b>${h(from)}</b> to <b>${h(to)}</b>?`, 'Confirm change')) return;
+      const result = await busy(button, Api.authed('updateClientEmail', from, to, { userId: u.userId, share: !!share?.checked, revoke: !!revoke?.checked }));
+      m.close();
+      replaceUser(result.user, false);
+      toast(result.warning || `Sign-in email updated to ${result.user.email}.`, result.warning ? 'error' : 'success');
+      await loadAdmin();
+    } catch (e) { error.textContent = e.message || 'The email change could not be completed. Refresh Stores and try again.'; }
+    finally { submitting = false; }
+  };
 }
 
 /** Assign / renew a plan and record the payment. */
