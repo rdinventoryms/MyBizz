@@ -122,6 +122,10 @@
   .inv-a4 .ttl { font-size: 28px; font-weight: 800; letter-spacing: 2px; color: #0f9aa8; text-align: right; }
   .inv [hidden], img[data-invoice-logo][hidden] { display: none; }
   .inv-remarks, .inv-tracking { margin-top: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .inv-cutoff { margin-top: 10px; padding: 8px 10px; background: #fef2f2; border: 1px solid #fecaca; border-radius: 6px; color: #991b1b; font-weight: 600; line-height: 1.4;
+    -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .inv-thermal .inv-cutoff { margin-top: 6px; padding: 5px 6px; border-radius: 3px; font-family: 'Inter', Arial, sans-serif; font-size: 10.5px; text-align: center; }
+  .inv-a4 .inv-cutoff { margin-top: 16px; padding: 10px 14px; font-size: 13px; }
   .inv-a4 img.logo { max-height: 60px; max-width: 200px; margin-bottom: 6px; display: block; }
   .inv-a4 .meta { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin: 18px 0; }
   .inv-a4 .box h3 { font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: #0f9aa8; margin: 0 0 6px; }
@@ -1455,7 +1459,7 @@ function draftBundle() {
   const d = S.draft, t = draftTotals(d);
   const items = d.items.map(it => { const p = productBySku(it.sku); return { productName: p ? p.name : it.sku, variation: p ? p.variation : '', sku: it.sku,
     qty: num(it.qty), unitPrice: num(it.unitPrice), lineTotal: round2(num(it.qty) * num(it.unitPrice)) }; });
-  return { order: { invoiceNo: 'NEW (not saved)', orderId: 'not saved yet', orderDate: d.orderDate || businessNow(), minerName: d.miner.name || 'Miner name',
+  return { order: { invoiceNo: 'NEW (not saved)', orderId: 'not saved yet', createdAt: businessToday(), orderDate: d.orderDate || businessNow(), minerName: d.miner.name || 'Miner name',
     phone: d.miner.phone, email: d.miner.email, address: d.miner.address, ...t, shippingFee: Math.max(0, num(d.shippingFee)),
     paymentMethod: t.amountPaid > 0 ? d.payMethod : '', orderStatus: 'Active', fulfillmentStatus: 'Order Placed', invoiceRemarks: d.invoiceRemarks, remarksSet: 'Yes' },
     items, payments: [] };
@@ -1473,6 +1477,17 @@ function orderDueDate(order) {
   if (order.paymentDueDate) return order.paymentDueDate;
   const created = /^\d{4}-\d{2}-\d{2}/.exec(String(order.createdAt || order.orderDate || ''));
   return created && overdueLimit() ? addDays(created[0], overdueLimit()) : '';
+}
+/** The settle-by date printed on an Unpaid or Partially paid invoice (creation date + alert days, or the granted extension).
+ *  '' when the order is cancelled, Exact Amount, Overpaid or Refunded, or when alerts are off and no extension was given. */
+function paymentCutoff(o) {
+  if (o.orderStatus === 'Cancelled' || !['Unpaid', 'Partial'].includes(o.paymentStatus) || !(num(o.balance) > 0) || overpaymentPending(o) > 0) return '';
+  return orderDueDate(o);
+}
+/** yyyy-MM-dd as "Dec 08, 2026". */
+function fmtCutoff(s) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(s || ''));
+  return m ? new Date(+m[1], +m[2] - 1, +m[3]).toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' }) : '';
 }
 function daysSince(dateStr) {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(dateStr || '')); if (!m) return 0;
@@ -1546,7 +1561,8 @@ function invoiceHTML(b, fmt) {
   const payments = (b.payments || []).filter(isActivePayment);
   const lastPay = payments.slice(-1)[0];
   const method = o.paymentMethod || (o.amountPaid > 0 && lastPay && lastPay.method) || '';
-  const due = o.paymentDueDate && o.balance > 0 && o.orderStatus !== 'Cancelled' ? `<div class="inv-remarks">Payment due ${fmtDate(o.paymentDueDate)}</div>` : '';
+  const cutoff = fmtCutoff(paymentCutoff(o));
+  const due = cutoff ? `<div class="inv-cutoff" data-cutoff>Please ensure to settle the balance on or before ${h(cutoff)} to avoid order cancellation.</div>` : '';
   const overpayment = o.overpaymentAmount ?? Math.max(0, round2(num(o.amountPaid) - num(o.total)));
   const pending = overpaymentPending(o);
   const refundRows = [
@@ -1620,9 +1636,9 @@ function invoiceHTML(b, fmt) {
       ${refundRows}
       <tr><td class="b">Balance due</td><td class="r b">${money(o.balance)}</td></tr>
     </table>
+    ${due}
     ${payments.length ? `<div style="margin-top:16px"><div class="b" style="font-size:11px;text-transform:uppercase;letter-spacing:1px;color:#0f9aa8">Payments received</div>
       ${payments.map(p => `<div class="mut">${fmtDate(p.date)} · ${h(paymentLabel(p.category))} · ${h(p.method)} · ${money(p.amount)}</div>`).join('')}</div>` : ''}
-    ${due}
     ${tracking}
     ${remarks ? `<div class="inv-remarks mut">${h(remarks)}</div>` : ''}
     <div class="foot">${h(st.invoiceFooter || 'Thank you for your order!')}<div style="margin-top:6px;font-size:10px;color:#94a3b8">Powered by ${h(CONFIG.APP_NAME)}</div></div>
