@@ -210,7 +210,10 @@ const Api = (() => {
         .rpc(fn, args));
     }
     if (!String(CONFIG.API_URL).startsWith('https:')) return Promise.reject(err('The app is not connected yet: set CONFIG.API_URL in index.html to the web app /exec link.', 'CONFIG'));
-    return fetch(CONFIG.API_URL, {
+    const publicRead = fn === 'getPublicConfig' && args.length === 0;
+    const url = new URL(CONFIG.API_URL);
+    if (publicRead) url.searchParams.set('resource', 'public-config');
+    return fetch(url, publicRead ? { method: 'GET', credentials: 'omit' } : {
       method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },   // "simple" request: no CORS preflight
       body: JSON.stringify({ fn, args }), redirect: 'follow', credentials: 'omit', cache: 'no-store'
     }).then(r => r.text(), () => { throw err('No connection. Check your internet and try again.', 'NETWORK'); })
@@ -229,7 +232,13 @@ const Api = (() => {
     'saveExpense', 'deleteFinanceEntry', 'saveStoreSettings', 'saveStoreLogo', 'editOrder', 'deleteOrder', 'updateFulfillment']);
   function authed(fn, ...args) {
     if (WRITES.has(fn) && S.sub && S.sub.locked) { openRenewal(); return Promise.reject(err('Your subscription has ended, so your store is read-only. Renew your plan to make changes.', 'SUBSCRIPTION_EXPIRED')); }
-    return call(fn, Session.token, ...args).catch(e => {
+    const token = Session.token;
+    return call(fn, token, ...args).then(result => {
+      if (Session.token !== token) throw err('The active session changed.', 'SESSION_CHANGED');
+      if (WRITES.has(fn)) { S.finAt = 0; S.ordersVersion = (S.ordersVersion || 0) + 1; S.ordersRead = null; }
+      return result;
+    }).catch(e => {
+      if (token !== Session.token) throw e;
       if (e.code === 'SESSION_EXPIRED' || e.code === 'ACCOUNT_BLOCKED') Session.expire(e.message);
       if (e.code === 'SUBSCRIPTION_EXPIRED') refreshSubscription();
       throw e;
@@ -265,6 +274,9 @@ const S = { view: '', settings: {}, products: [], publicCfg: null, draft: null, 
 /** Stores what getBootstrap / login returns for a store account. */
 function applyBoot(b) {
   if (!b) return;
+  if (b.publicConfig) rememberPublicConfig(b.publicConfig);
+  if (b.orders) { S.orders = b.orders; S.ordersAt = Date.now(); }
+  if (b.admin) { S.admin = b.admin; S.pendingRenewals = b.admin.pendingRenewals; S.settings.currency = b.admin.config.currency; }
   if (b.settings) S.settings = b.settings;
   if (b.products) S.products = b.products;
   if (b.subscription) S.sub = b.subscription;
@@ -273,15 +285,17 @@ function applyBoot(b) {
   if ('renewalRequest' in b) S.renewalReq = b.renewalRequest;
   document.body.classList.toggle('locked', !!(S.sub && S.sub.locked));
 }
-/** A read started early (on page load, next to getBootstrap); takePrefetch hands it to its screen once. */
-function prefetch(fn) {
-  const p = Api.call(fn, Session.token);
-  p.catch(() => {});
-  S.prefetch = { fn, token: Session.token, p };
+const VIEW_TTL_MS = 30000;
+function rememberPublicConfig(config) {
+  S.publicCfg = config;
+  LS.set('mybizz_public_config_v2', JSON.stringify({ at: Date.now(), config }));
 }
-function takePrefetch(fn) {
-  const pre = S.prefetch; S.prefetch = null;
-  return pre && pre.fn === fn && pre.token === Session.token ? pre.p.catch(() => Api.authed(fn)) : Api.authed(fn);
+async function publicConfig() {
+  try {
+    const cached = JSON.parse(LS.get('mybizz_public_config_v2') || 'null');
+    if (cached && Date.now() - cached.at < 60000) { S.publicCfg = cached.config; return; }
+  } catch (ignored) {}
+  rememberPublicConfig(await Api.call('getPublicConfig'));
 }
 function refreshSubscription() {
   return Api.authed('getBootstrap').then(b => { applyBoot(b); renderSubBanner(); if (S.view === 'orders') { go('orders'); } }).catch(() => {});
@@ -554,16 +568,15 @@ const brandWordmark = () => '<span class="text-brand-900">My</span><span class="
 const App = {
   start() {
     Session.load();
-    const cfg = Api.call('getPublicConfig').then(c => { S.publicCfg = c; }).catch(() => {});
-    if (!Session.token) { cfg.then(() => this.showLogin()); return; }
-    /* Logged in already: ask for everything the first screen needs at the same time instead of one after another. */
-    prefetch(Session.user && Session.user.role === 'Admin' ? 'adminListUsers' : 'listOrders');
-    Promise.all([cfg, Api.authed('getBootstrap')]).then(([, b]) => {
+    if (!Session.token) { publicConfig().catch(() => {}).then(() => this.showLogin()); return; }
+    const token = Session.token;
+    Api.authed('getBootstrap', true).then(b => {
+      if (Session.token !== token) return;
       Session.user = Object.assign({}, Session.user, b.user); Session.imp = b.impersonating || null; Session.save();
       if (Session.imp) S.warned = true;
       applyBoot(b);
       this.enter();
-    }).catch(e => { S.prefetch = null; if (Session.token) { Session.clear(); this.showLogin(e.message); } });
+    }).catch(e => { if (Session.token === token) { Session.clear(); this.showLogin(e.message); } });
   },
   enter() {
     renderShell();
@@ -920,7 +933,7 @@ function renderLogin(msg) {
     const email = loginEmail.value.trim(), pin = loginPin.value.trim();
     if (signingIn || !/^\d{6}$/.test(pin) || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return;
     signingIn = true;
-    Api.call('login', email, pin).then(startSession).catch(e => {
+    Api.call('login', email, pin, true).then(startSession).catch(e => {
       loginPin.value = '';
       showErr(e);
     }).finally(() => { signingIn = false; });
@@ -934,7 +947,7 @@ function renderLogin(msg) {
     if (!/^\d{6}$/.test(d.pin)) return toast('Your PIN must be exactly 6 digits.', 'error');
     if (d.pin !== $('#r-pin2').value.trim()) return toast('The two PINs are different.', 'error');
     if (!d.agreeTerms) { $('#r-terms').focus(); return toast('Please read and agree to the Terms & Conditions.', 'error'); }
-    busy($('#f-reg button[data-busy]'), Api.call('register', d).then(res => {
+    busy($('#f-reg button[data-busy]'), Api.call('register', d, true).then(res => {
       startSession(res);
       toast(S.sub && !S.sub.locked ? `Welcome! Your store is ready: ${S.sub.planName}, ${subLabel(S.sub)}.` : 'Welcome! Your store is ready. Choose a plan to start selling.');
     }).catch(showErr));
@@ -950,12 +963,12 @@ function startSession(res) {
 
 /* ---------- admin "Login as Client" ---------- */
 function resetViewState() {
-  Object.assign(S, { draft: null, orders: null, ordersFilter: null, fin: null, finRange: null, finHiddenMethods: new Set(), admin: null, sub: null, plans: [], renewal: {}, settings: {}, products: [], invoiceLogo: null, renewalReq: null, renew: null, pendingRenewals: 0, exp: null });
+  Object.assign(S, { ordersAt: 0, ordersRead: null, ordersVersion: 0, finAt: 0, draft: null, orders: null, ordersFilter: null, fin: null, finRange: null, finHiddenMethods: new Set(), admin: null, sub: null, plans: [], renewal: {}, settings: {}, products: [], invoiceLogo: null, renewalReq: null, renew: null, pendingRenewals: 0, exp: null });
   document.body.classList.remove('locked');
 }
 /** Opens a store's dashboard as the admin. The admin session is kept aside and restored by exitImpersonation(). */
 function loginAsClient(u, btn) {
-  return busy(btn, Api.authed('adminImpersonate', u.userId).then(res => {
+  return busy(btn, Api.authed('adminImpersonate', u.userId, true).then(res => {
     LS.set('mybizz_admin_session', JSON.stringify({ token: Session.token, user: Session.user }));
     closeAllModals(); resetViewState();
     Session.token = res.token; Session.user = res.user; Session.imp = res.impersonating; Session.save();
@@ -1221,24 +1234,24 @@ function receiptGallery(orderId, bundle) {
     if (bundle?.order) Object.assign(bundle.order, updated.order);
     m.close(); receiptGallery(orderId, updated);
   });
-  const ready = bundle && bundle.order && Array.isArray(bundle.order.receipts) ? Promise.resolve(bundle) : Api.authed('getOrder', orderId);
+  const ready = bundle && bundle.order && Array.isArray(bundle.order.receipts) ? Promise.resolve(bundle) : Api.authed('receiptGallery', orderId);
   ready.then(b => {
     if (!m.el.isConnected) return;
     const o = b.order, list = o.receipts || [], cache = [];
     $('.m-title', m.el).textContent = `Receipts · ${o.invoiceNo}`;
     if (!list.length) { m.body.innerHTML = '<p class="p-6 text-center text-sm text-slate-600">This order has no receipts yet. Upload a screenshot to start the gallery.</p>'; return; }
-    m.body.innerHTML = `<p class="mb-3 text-sm text-slate-600">${plural(list.length, 'receipt')} for <b>${h(o.minerName)}</b>, oldest first. Click a picture to open it full size. Download saves a copy on this device, in the image save folder chosen in Settings.</p>
+    m.body.innerHTML = `<p class="mb-3 text-sm text-slate-600">${plural(list.length, 'receipt')} for <b>${h(o.minerName)}</b>, oldest first. Open a receipt to view the full-size image. Download saves a copy on this device, in the image save folder chosen in Settings.</p>
       <ol class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">${list.map((r, i) => `<li class="flex flex-col overflow-hidden rounded-lg border border-slate-200 bg-white" data-rc="${i}">
         <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50 px-3 py-2 text-sm">
           <span class="flex flex-wrap items-center gap-1"><span class="badge ${RECEIPT_TONES[r.type] || RECEIPT_TONES.Payment}">${h(r.type)}</span>${r.label && r.label !== r.type ? `<span class="text-xs text-slate-500">${h(r.label)}</span>` : ''}</span>
           <b class="${r.type === 'Refund' ? 'text-sky-800' : 'text-emerald-700'}">${r.amount === null || r.amount === undefined ? '' : (r.type === 'Refund' ? '−' : '') + money(r.amount)}</b></div>
-        <button type="button" class="grid h-48 place-items-center bg-slate-100 p-2" data-rc-open aria-label="Open ${h(r.type)} receipt ${i + 1} full size"><span class="text-sm text-slate-500" data-rc-img>Loading…</span></button>
+        <button type="button" class="grid min-h-16 place-items-center bg-slate-100 p-2" data-rc-open aria-label="Open ${h(r.type)} receipt ${i + 1} full size"><span class="text-sm text-slate-500" data-rc-img>View image</span></button>
         <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2"><span class="text-xs text-slate-600">${fmtStamp(r.at)}</span>
-          <button type="button" class="btn btn-secondary btn-sm" data-rc-download disabled>Download</button></div></li>`).join('')}</ol>`;
+          <button type="button" class="btn btn-secondary btn-sm" data-rc-download>Download</button></div></li>`).join('')}</ol>`;
     const get = i => cache[i] || (cache[i] = Api.authed('orderReceipt', o.orderId, list[i].id).then(data => {
       if (!/^data:image\/(png|jpeg|webp);base64,/.test(data)) throw new Error('This receipt cannot be previewed.');
       return data;
-    }));
+    }).catch(e => { delete cache[i]; throw e; }));
     const fileName = (r, i, data) => `${String(o.invoiceNo || 'order').replace(/[^a-z0-9_-]+/gi, '-')}-${r.type.toLowerCase()}-receipt-${i + 1}.${imageExtension(/^data:([^;]+);/.exec(data)[1])}`;
     $$('[data-rc]', m.body).forEach(card => {
       const i = +card.dataset.rc, r = list[i];
@@ -1246,18 +1259,6 @@ function receiptGallery(orderId, bundle) {
       $('[data-rc-download]', card).onclick = e => busy(e.currentTarget, get(i).then(data => saveImageFile(dataUrlBlob(data), fileName(r, i, data)))
         .then(saved => { if (saved === false) toast('Receipt not saved.', 'warn'); }).catch(showErr));
     });
-    let next = 0;
-    const worker = () => {                                                 // three pictures at a time
-      if (next >= list.length || !m.el.isConnected) return Promise.resolve();
-      const i = next++, card = $(`[data-rc="${i}"]`, m.body);
-      return get(i).then(data => {
-        const img = document.createElement('img');
-        img.alt = `${list[i].type} receipt ${i + 1}`; img.className = 'max-h-44 max-w-full object-contain'; img.src = data;
-        $('[data-rc-img]', card).replaceWith(img);
-        $('[data-rc-download]', card).disabled = false;
-      }, err => { $('[data-rc-img]', card).textContent = err.message || 'This receipt could not be loaded.'; }).then(worker);
-    };
-    Promise.all([worker(), worker(), worker()]);
   }).catch(e => { if (m.el.isConnected) { m.close(); showErr(e); } });
   return m;
 }
@@ -1407,10 +1408,11 @@ function saveOrder(btn, output, modal) {
   const saveButtons = '#o-save, #o-save-png, #o-save-only';
   $$(saveButtons).forEach(b => { b.disabled = true; });
   busy(btn, saveWithReceipt($('#o-receipt', modal.body), amountPaid > 0, 'createOrder', [], payload).then(res => {
-    S.products = res.products; S.draft = null; LS.del(draftKey()); S.orders = null; S.fin = null;
+    S.products = res.products; S.draft = null; LS.del(draftKey()); S.fin = null;
+    if (S.orders) S.orders = [res.order, ...S.orders.filter(row => row.orderId !== res.order.orderId)];
     const fmt = previewFmt();
     modal.close();
-    if (S.view === 'orders') { renderOrderList(); loadOrders(); loadOverdueAlert(); }
+    if (S.view === 'orders') { renderOrderList(); if (!S.orders) loadOrders(); loadOverdueAlert(); }
     if (output === 'print') { toast(`Order ${res.order.invoiceNo} saved`); printSavedInvoice(res, fmt).catch(showErr); }
     else if (output === 'png') {
       toast(`Order ${res.order.invoiceNo} saved. Preparing the invoice…`);
@@ -1885,12 +1887,23 @@ function viewOrders(v) {
   $('#of button[data-busy]', v).onclick = e => busy(e.currentTarget, loadOrders());
   $('#o-tiles', v).onclick = e => { const t = e.target.closest('[data-tile]'); if (t) { f.tile = t.dataset.tile; S.ordersPage = 1; renderOrderList(); } };
   $('#new-order', v).onclick = openNewOrder;
-  renderOrderList(); loadOrders();
+  renderOrderList();
+  if (!S.orders || Date.now() - S.ordersAt >= VIEW_TTL_MS) loadOrders();
 }
 function loadOrders() {
-  const token = Session.token;
-  return takePrefetch('listOrders').then(rows => { if (token === Session.token) { S.orders = rows; renderOrderList(); } })
-    .catch(e => { showErr(e); const b = $('#o-list'); if (b && !S.orders) b.innerHTML = `<div class="p-8 text-center text-sm text-rose-600">${h(e.message)}</div>`; });
+  if (S.ordersRead) return S.ordersRead;
+  const token = Session.token, version = S.ordersVersion;
+  const pending = Api.authed('listOrders', { compact: true }).then(rows => {
+    if (Session.token !== token || version !== S.ordersVersion) return;
+    S.orders = rows; S.ordersAt = Date.now(); renderOrderList();
+  }).catch(e => {
+    if (Session.token !== token) return;
+    showErr(e);
+    const box = $('#o-list');
+    if (box && !S.orders) box.textContent = e.message;
+  }).finally(() => { if (S.ordersRead === pending) S.ordersRead = null; });
+  S.ordersRead = pending;
+  return pending;
 }
 function renderOrderTiles(all) {
   const box = $('#o-tiles'); if (!box) return;
@@ -2033,12 +2046,20 @@ function fulfillmentControl(o) {
 }
 function changeFulfillment(o, status, select, onSaved) {
   if (select) select.value = fulfillmentOf(o);
-  const save = (fields, btn) => busy(btn, Api.authed('updateFulfillment', o.orderId, { status, ...fields }).then(order => {
-    refreshOrderRow(order);
-    if (onSaved) onSaved(order);
-    toast('Order status updated');
-    return true;
-  }).catch(e => { showErr(e); return false; }));
+  const save = (fields, btn) => {
+    const previous = { fulfillmentStatus: o.fulfillmentStatus, courier: o.courier, trackingNumber: o.trackingNumber };
+    const token = Session.token;
+    refreshOrderRow({ orderId: o.orderId, fulfillmentStatus: status, ...fields });
+    return busy(btn, Api.authed('updateFulfillment', o.orderId, { status, ...fields }).then(order => {
+      refreshOrderRow(order);
+      if (onSaved) onSaved(order);
+      toast('Order status updated');
+      return true;
+    }).catch(e => {
+      if (token === Session.token) { refreshOrderRow({ orderId: o.orderId, ...previous }); showErr(e); }
+      return false;
+    }));
+  };
   if (status === 'Order Placed') {
     if (select) select.disabled = true;
     save({}, null).finally(() => { if (select) select.disabled = false; });
@@ -2237,7 +2258,7 @@ function refundEditor(parent, order, preferType) {
     busy($('[data-save]', modal.el), send().then(bundle => {
       modal.close(); toast(`${st.type} of ${money(value)} recorded`);
       if (parent && parent.el.isConnected) refreshPaymentDetails(parent, bundle);
-      else { S.fin = null; refreshOrderRow(bundle.order); if (S.view === 'orders') loadOrders(); }
+      else { S.fin = null; refreshOrderRow(bundle.order); }
     }).catch(showErr));
   };
   draw();
@@ -2448,7 +2469,6 @@ function orderEditor(parent, b) {
     savingEdit = true;
     busy(ev.currentTarget, saveWithReceipt($('#oe-receipt', body), canAttachReceipt(), 'editOrder', [o.orderId], payload).then(nb => {
       if (nb.products) S.products = nb.products; S.fin = null; m.close(); drawOrder(parent, nb); refreshOrderRow(nb.order); toast('Order updated');
-      if (S.view === 'orders') loadOrders();
     }).catch(e => {
       if (e.code === 'STOCK') Api.authed('listProducts').then(p => { S.products = p; drawItems(); drawResults(); }).catch(() => {});
       showErr(e);
@@ -2486,7 +2506,7 @@ function deleteOrderFlow(parent, b) {
       S.fin = null;
       S.orders = (S.orders || []).filter(order => order.orderId !== o.orderId);
       renderOrderList();
-      if (S.view === 'orders') { loadOrders(); loadOverdueAlert(); }
+      if (S.view === 'orders') loadOverdueAlert();
       Api.authed('listProducts').then(products => { S.products = products; renderLowStockAlert(); }).catch(showErr);
       toast(result.deleted ? 'Order deleted' : 'Order was already removed');
     }).catch(showErr).finally(() => { m.deleting = false; }));
@@ -2899,14 +2919,15 @@ function viewFinance(v) {
     changeRange(b.dataset.pre, from, to);
   });
   $('#f-add', v).onclick = () => expenseEditor(null);
-  loadFinance();
+  if (S.fin && S.finKey === JSON.stringify([r.from, r.to]) && Date.now() - S.finAt < VIEW_TTL_MS) { renderFinance(); renderFundsPaymentChart(S.fin); }
+  else loadFinance();
 }
 function loadFinance() {
   const r = S.finRange, token = Session.token;
   const current = () => S.view === 'finance' && S.finRange === r && Session.token === token;
   return Api.authed('getFinanceSummary', r.from, r.to).then(f => {
     if (!current()) return;
-    S.fin = f; renderFinance(); renderFundsPaymentChart(f);
+    S.fin = f; S.finKey = JSON.stringify([r.from, r.to]); S.finAt = Date.now(); renderFinance(); renderFundsPaymentChart(f);
   }).catch(e => {
     showErr(e);
     if (!current()) return;
@@ -3351,7 +3372,7 @@ function viewSettings(v) {
  * ADMIN DASHBOARD  (Stores, Plans, Settings)
  * ===================================================================== */
 function loadAdmin(quiet) {
-  return takePrefetch('adminListUsers').then(r => {
+  return Api.authed('adminListUsers').then(r => {
     S.admin = r;
     if (r.pendingRenewals !== undefined) setRenewalBadge(r.pendingRenewals);
     S.settings = Object.assign({}, S.settings, { currency: r.config.currency });
@@ -3393,11 +3414,11 @@ const toggleHTML = (id, on, label, sub) => `<label class="flex cursor-pointer it
   <span><span class="block text-sm font-medium">${label}</span><span class="block text-xs text-slate-500">${sub}</span></span></label>`;
 const planOptions = (sel, withNone) => (withNone ? `<option value="" ${!sel ? 'selected' : ''}>No plan</option>` : '')
   + S.admin.plans.map(p => `<option value="${h(p.planId)}" ${p.planId === sel ? 'selected' : ''}>${h(p.planName)} · ${plural(p.durationDays, 'day')} · ${money(p.price)}${p.status === 'Hidden' ? ' (hidden)' : ''}</option>`).join('');
-function replaceUser(nu) {
+function replaceUser(nu, refreshStats = true) {
   const i = S.admin.users.findIndex(x => x.userId === nu.userId);
   if (i >= 0) S.admin.users[i] = nu;
   renderAdmin();
-  loadAdmin();                                       /* refresh the counters in the background */
+  if (refreshStats) loadAdmin();
 }
 
 /* ---------- Stores ---------- */
@@ -3797,7 +3818,7 @@ function manageStore(u) {
     if (d.type !== 'None' && !(d.value > 0)) { dValue.focus(); return toast('Enter a discount greater than 0.', 'error'); }
     if (d.type === 'Percentage' && d.value > 100) { dValue.focus(); return toast('A percentage can be at most 100.', 'error'); }
     busy($('#md button[data-busy]', m.el), Api.authed('adminSetDiscount', u.userId, d).then(nu => {
-      m.close(); replaceUser(nu); toast(nu.sub && nu.sub.discount ? `Discount saved: ${discountText(nu.sub.discount)}` : 'Discount removed');
+      m.close(); replaceUser(nu, false); toast(nu.sub && nu.sub.discount ? `Discount saved: ${discountText(nu.sub.discount)}` : 'Discount removed');
     }).catch(showErr));
   };
   $('#ms', m.el).onsubmit = e => {
