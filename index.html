@@ -3617,10 +3617,12 @@ function renderRenewals() {
           <div><span class="text-slate-500">Reference no.:</span> <b class="select-all font-mono">${h(r.referenceNo)}</b></div>
           <div class="text-xs text-slate-500">Sent ${h(String(r.submittedAt).slice(0, 16))}${r.reviewedAt ? ` · ${h(r.status.toLowerCase())} ${h(String(r.reviewedAt).slice(0, 16))}` : ''}</div>
           ${r.reviewNote ? `<div class="mt-1 text-xs ${r.status === 'Rejected' ? 'text-rose-700' : 'text-slate-600'}">Note: ${h(r.reviewNote)}</div>` : ''}
+          ${r.adjustedAt ? `<div class="mt-1 text-xs text-slate-600">Adjusted ${h(String(r.adjustedAt).slice(0, 16))}${r.adminNote ? ' · ' + h(r.adminNote) : ''}</div>` : ''}
           ${pend && c ? `<div class="mt-1 text-xs text-brand-800">Approving gives <b>${fmtDate(p.from)}</b> to <b>${fmtDate(p.to)}</b></div>` : ''}
         </div>
         <div class="flex flex-wrap gap-2 md:justify-end">
           <button class="btn btn-secondary btn-sm" data-ra="receipt" ${r.hasReceipt ? '' : 'disabled'}>View receipt</button>
+          ${pend || r.status === 'Approved' ? '<button class="btn btn-secondary btn-sm" data-ra="amount">Edit amount</button>' : ''}
           ${pend ? '<button class="btn btn-danger btn-sm" data-ra="reject">Reject</button><button class="btn btn-primary btn-sm" data-ra="approve" data-busy="Approving…">Approve</button>' : ''}
         </div>
       </div></div>`;
@@ -3629,9 +3631,45 @@ function renderRenewals() {
   $$('[data-ra]', box).forEach(b => b.onclick = () => {
     const r = list.find(x => x.requestId === b.closest('[data-rid]').dataset.rid), a = b.dataset.ra;
     if (a === 'receipt') showRenewalReceipt(r);
+    if (a === 'amount') editRenewalAmount(r, r.current?.discount);
     if (a === 'approve') approveRenewal(r, b);
     if (a === 'reject') rejectRenewal(r);
   });
+}
+function editRenewalAmount(r, discount, refreshHistory) {
+  const applies = discountForPlan(discount, r.planId);
+  const m = openModal({ title: 'Edit payment amount', size: 'sm',
+    body: `<form id="renewal-adjust" class="space-y-3">
+      <div><b>${h(r.businessName || r.userEmail)}</b><div class="text-sm text-slate-600">${h(r.planName || r.planId)} · ${h(r.referenceNo)} · ${h(r.status)}</div></div>
+      <p class="rounded-lg bg-brand-50 p-3 text-sm">Current discount for this plan: <b>${applies ? h(discountText(applies)) : 'None'}</b>
+        ${r.discountNote ? `<br>At submission: ${h(r.discountNote)}` : ''}</p>
+      <div><label class="label" for="adj-amount">Recorded payment amount</label><input id="adj-amount" class="input" type="number" inputmode="decimal" min="0" step="0.01" required value="${h(r.amount)}"></div>
+      <div><label class="label" for="adj-note">Adjustment reason (optional)</label><textarea id="adj-note" class="input" rows="2" maxlength="500"></textarea></div>
+      <p class="text-sm text-slate-600">${r.status === 'Approved' ? 'This corrects revenue and profit in the original payment period.' : 'This amount will be recorded as revenue when the payment is approved.'}</p>
+      <p class="text-sm text-rose-700" role="alert" data-error></p></form>`,
+    footer: '<button class="btn btn-secondary" data-close>Cancel</button><button class="btn btn-primary" form="renewal-adjust" type="submit" data-save data-busy="Saving…">Save amount</button>' });
+  const form = $('#renewal-adjust', m.el), amount = $('#adj-amount', m.el), button = $('[data-save]', m.el);
+  $('[data-close]', m.el).onclick = () => m.close();
+  async function refresh() {
+    if (S.exp) S.exp.data = null;
+    const tasks = [loadAdmin()];
+    if (S.renew) tasks.push(loadRenewals());
+    if (S.exp) tasks.push(loadExpenses());
+    if (refreshHistory) tasks.push(refreshHistory());
+    await Promise.all(tasks);
+  }
+  form.onsubmit = async e => {
+    e.preventDefault();
+    if (button.disabled) return;
+    if (amount.valueAsNumber === Number(r.amount)) { amount.focus(); $('[data-error]', m.el).textContent = 'Enter a different amount to save a correction.'; return; }
+    try {
+      const result = await busy(button, Api.authed('updateRenewalPaymentAmount', r.requestId, amount.valueAsNumber, $('#adj-note', m.el).value.trim(), { amount: r.amount, status: r.status }));
+      m.close(); toast('Payment amount updated to ' + money(result.amount)); await refresh();
+    } catch (err) {
+      if (err.code === 'PAYMENT_CHANGED') { m.close(); showErr(err); await refresh(); }
+      else $('[data-error]', m.el).textContent = err.message || 'Could not save the payment amount.';
+    }
+  };
 }
 function showRenewalReceipt(r) {
   const pend = r.status === 'Pending';
@@ -3644,7 +3682,7 @@ async function approveRenewal(r, btn) {
   const p = renewalPeriod(r, S.renew.data.today);
   if (!(await confirmBox('Approve this payment?',
     `<b>${h(r.businessName || r.userEmail)}</b> paid <b>${money(r.amount)}</b> for <b>${h(r.planName)}</b> (ref. <b>${h(r.referenceNo)}</b>). Approving gives <b>${fmtDate(p.from)}</b> to <b>${fmtDate(p.to)}</b> and makes the store Active. Only approve after you have found this payment in your records.`, 'Approve'))) return;
-  const run = Api.authed('adminReviewRenewal', r.requestId, { action: 'approve' }).then(res => {
+  const run = Api.authed('adminReviewRenewal', r.requestId, { action: 'approve', expectedAmount: r.amount }).then(res => {
     toast(`${r.businessName || r.userEmail}: active until ${fmtDate(res.periodTo)}`);
     S.admin = null; return loadRenewals();
   }).catch(e => { showErr(e); return loadRenewals(); });
@@ -3878,15 +3916,21 @@ function manageStore(u) {
     if (a === 'Suspended' && !(await confirmBox(`Suspend ${h(u.businessName)}?`, 'They are logged out and cannot log in until you reactivate the account. Their data is kept.', 'Suspend', true))) return;
     busy(b, Api.authed('adminSetStatus', u.userId, a).then(nu => { m.close(); replaceUser(nu); toast(a === 'Suspended' ? 'Store suspended' : 'Store reactivated'); }).catch(showErr));
   });
-  Api.authed('adminSubscriptionLog', u.userId).then(rows => {
+  const refreshHistory = () => Api.authed('adminSubscriptionLog', u.userId).then(rows => {
     const box = $('#ms-log', m.el); if (!box) return;
     box.innerHTML = rows.length ? `<div class="overflow-x-auto rounded-lg border border-slate-200"><table class="min-w-full divide-y divide-slate-100 text-sm">
       <thead class="bg-slate-50"><tr><th class="th">Date</th><th class="th">Action</th><th class="th">Plan</th><th class="th">Period</th><th class="th text-right">Amount</th><th class="th">By / notes</th></tr></thead>
       <tbody class="divide-y divide-slate-100">${rows.map(l => `<tr><td class="td whitespace-nowrap">${fmtDate(l.date)}</td><td class="td">${h(l.action)}</td><td class="td">${h(l.planName || l.planId)}</td>
         <td class="td whitespace-nowrap text-xs">${l.periodFrom || l.periodTo ? `${l.periodFrom ? fmtDate(l.periodFrom) : ''} to ${l.periodTo ? fmtDate(l.periodTo) : ''}` : ''}</td>
-        <td class="td text-right">${l.amount ? money(l.amount) + (l.method ? `<div class="text-xs text-slate-500">${h(l.method)}</div>` : '') : ''}</td>
+        <td class="td text-right">${l.amount || l.payment ? money(l.amount) + (l.method ? `<div class="text-xs text-slate-500">${h(l.method)}</div>` : '') : ''}
+          ${l.payment ? `<button class="btn btn-ghost btn-sm" data-adjust="${h(l.payment.requestId)}">Edit amount</button>` : ''}</td>
         <td class="td text-xs text-slate-500">${h(l.by)}${l.notes ? '<br>' + h(l.notes) : ''}</td></tr>`).join('')}</tbody></table></div>` : 'Nothing yet.';
+    $$('[data-adjust]', box).forEach(b => b.onclick = () => {
+      const l = rows.find(row => row.payment?.requestId === b.dataset.adjust);
+      editRenewalAmount(l.payment, u.sub?.discount, refreshHistory);
+    });
   }).catch(e => { const box = $('#ms-log', m.el); if (box) box.textContent = e.message; });
+  refreshHistory();
 }
 async function resetPinFlow(u, btn) {
   if (!(await confirmBox(`Reset the PIN of ${h(u.businessName)}?`, 'Their current PIN stops working. You get a new PIN to pass on to them.', 'Reset PIN'))) return;
